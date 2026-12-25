@@ -22,65 +22,143 @@ scenes = data.get("scenes", [])
 work = Path("build_work")
 work.mkdir(exist_ok=True)
 
+VOICE_MAP = {
+    "الراوي": "ar-DZ-IsmaelNeural",
+    "narrator": "ar-DZ-IsmaelNeural",
+    "سيرين": "ar-EG-SalmaNeural",
+    "الأم": "ar-SY-AmanyNeural",
+    "الأب": "ar-SA-HamedNeural",
+}
+
+FALLBACK_VOICES = [
+    "ar-EG-ShakirNeural",
+    "ar-JO-SanaNeural",
+    "ar-IQ-BasselNeural",
+    "ar-MA-JamalNeural",
+    "ar-TN-HediNeural",
+]
+
+assigned_voices = dict(VOICE_MAP)
+fallback_idx = 0
+
+
+def get_voice_for_speaker(speaker: str) -> str:
+    global fallback_idx
+    key = speaker.strip()
+    if key in assigned_voices:
+        return assigned_voices[key]
+    voice = FALLBACK_VOICES[fallback_idx % len(FALLBACK_VOICES)]
+    fallback_idx += 1
+    assigned_voices[key] = voice
+    return voice
+
+
+def parse_lines_from_scene(scene: dict) -> list[tuple[str, str]]:
+    """يرجع قائمة (الشخصية, النص) من البرومبت أو من narration كاحتياط."""
+    prompt = (scene.get("prompt") or "").strip()
+    narration = (scene.get("narration") or "").strip()
+
+    lines = []
+    # استخراج أسطر مثل: "سيرين: مرحبا" أو "Narrator: Hello"
+    for raw_line in prompt.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = re.match(r"^([^:\n]{1,30})\s*:\s*(.+)$", line)
+        if m:
+            speaker, text = m.group(1).strip(), m.group(2).strip()
+            # تجاهل أسطر الوصف البصري الإنجليزية العامة إذا لم تكن حواراً
+            if speaker.lower() in {"scene", "animation", "background", "camera", "lighting", "audio"}:
+                continue
+            lines.append((speaker, text))
+
+    if lines:
+        return lines
+
+    # إذا لم يجد حواراً بصيغة (اسم: نص)، يبحث عن جملة بعد Narrator/Audio أو يستعمل narration
+    audio_match = re.search(r"(?:narrator\s+continues|الراوي)\s*[:\-–]?\s*(.+)", prompt, re.IGNORECASE)
+    if audio_match:
+        return [("الراوي", audio_match.group(1).strip())]
+
+    if narration and narration != "تعليق":
+        return [("الراوي", narration)]
+
+    return []
+
 
 def get_media_duration(path: Path) -> float:
     out = subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1", str(path)
     ], text=True).strip()
-    return max(0.5, float(out))
+    return max(0.4, float(out))
 
 
 def escape_drawtext(text: str) -> str:
     text = text.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
-    text = text.replace("\n", " ")
+    text = re.sub(r"\s+", " ", text).strip()
     return text
 
 
-async def synthesize_voice(text: str, out_mp3: Path, voice: str = "ar-DZ-IsmaelNeural"):
-    if edge_tts is None or not text.strip():
+async def synth_to_file(text: str, voice: str, out_mp3: Path) -> bool:
+    if edge_tts is None or not text:
         return False
-    communicate = edge_tts.Communicate(text=text.strip(), voice=voice)
-    await communicate.save(str(out_mp3))
+    comm = edge_tts.Communicate(text=text, voice=voice)
+    await comm.save(str(out_mp3))
     return out_mp3.exists() and out_mp3.stat().st_size > 0
 
 
 def find_arabic_font() -> str | None:
-    candidates = [
+    for c in [
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    for c in candidates:
+    ]:
         if Path(c).exists():
             return c
     return None
 
 
-clip_paths = []
 font_path = find_arabic_font()
+clip_paths = []
 
 for idx, s in enumerate(scenes, start=1):
     base_dur = max(1, int(s.get("duration_sec", 4)))
-    narration = (s.get("narration") or "").strip()
     img_data = s.get("image_data")
+    lines = parse_lines_from_scene(s)
 
-    clip_out = work / f"clip_{idx:02d}.mp4"
-    voice_mp3 = work / f"voice_{idx:02d}.mp3"
+    # توليد صوت كل شخصية على حدة ثم دمجه بالترتيب داخل المشهد
+    line_audios = []
+    captions_text = []
 
-    has_voice = False
-    if narration:
+    for l_idx, (speaker, text) in enumerate(lines, start=1):
+        voice = get_voice_for_speaker(speaker)
+        part_mp3 = work / f"s{idx:02d}_l{l_idx:02d}.mp3"
         try:
-            has_voice = asyncio.run(synthesize_voice(narration, voice_mp3))
+            ok = asyncio.run(synth_to_file(text, voice, part_mp3))
+            if ok:
+                line_audios.append(part_mp3)
+                captions_text.append(f"{speaker}: {text}")
         except Exception as e:
-            print(f"TTS warning scene {idx}: {e}")
-            has_voice = False
+            print(f"TTS error scene {idx} speaker {speaker}: {e}")
+
+    scene_audio = work / f"scene_{idx:02d}_audio.wav"
+    has_audio = False
+
+    if line_audios:
+        list_txt = work / f"s{idx:02d}_audio.txt"
+        list_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in line_audios), encoding="utf-8")
+        subprocess.run([
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+            "-i", str(list_txt), "-ar", "44100", "-ac", "2", str(scene_audio)
+        ], check=True)
+        has_audio = True
 
     dur = float(base_dur)
-    if has_voice:
-        voice_dur = get_media_duration(voice_mp3)
-        dur = max(dur, voice_dur + 0.4)
+    if has_audio:
+        dur = max(dur, get_media_duration(scene_audio) + 0.3)
 
     total_frames = max(1, int(round(dur * fps)))
+    clip_out = work / f"clip_{idx:02d}.mp4"
 
     vf_parts = []
     if img_data and "," in img_data:
@@ -97,32 +175,28 @@ for idx, s in enumerate(scenes, start=1):
     else:
         src_args = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s=1280x720:r={fps}:d={dur}"]
 
-    if narration and font_path:
-        safe_txt = escape_drawtext(narration)
+    caption_joined = " | ".join(captions_text)
+    if caption_joined and font_path:
+        safe_txt = escape_drawtext(caption_joined[:160])
         vf_parts.append(
             f"drawbox=x=0:y=ih-120:w=iw:h=120:color=black@0.55:t=fill,"
-            f"drawtext=fontfile='{font_path}':text='{safe_txt}':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=h-78"
+            f"drawtext=fontfile='{font_path}':text='{safe_txt}':fontcolor=white:fontsize=30:x=(w-text_w)/2:y=h-76"
         )
 
     cmd = ["ffmpeg", "-y"] + src_args
-    if has_voice:
-        cmd += ["-i", str(voice_mp3)]
+    if has_audio:
+        cmd += ["-i", str(scene_audio)]
     else:
         cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
 
     cmd += [
         "-vf", ",".join(vf_parts) if vf_parts else "null",
         "-t", f"{dur:.2f}",
-        "-map", "0:v:0",
-        "-map", "1:a:0",
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-shortest",
-        str(clip_out)
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k",
+        "-shortest", str(clip_out)
     ]
-
     subprocess.run(cmd, check=True)
     clip_paths.append(clip_out)
 
@@ -137,4 +211,4 @@ subprocess.run([
     "movie.mp4"
 ], check=True)
 
-print("Created movie.mp4 with voice & captions successfully")
+print("Done: movie.mp4 with multi-speaker voices from prompt")
