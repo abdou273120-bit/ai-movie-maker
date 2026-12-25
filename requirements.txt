@@ -3,3 +3,6 @@ uvicorn==0.30.6
 edge-tts
 gTTS==2.5.4
 gradio_client
+pillow
+arabic-reshaper
+python-bidi
