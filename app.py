@@ -211,6 +211,14 @@ def voice_rate(gender: str, age_group: str) -> str:
     return "-3%"
 
 
+def voice_pitch(gender: str, age_group: str) -> str:
+    if age_group == "child":
+        return "+18Hz"
+    if age_group == "elder":
+        return "-12Hz"
+    return "+0Hz"
+
+
 def is_voice_compatible_with_gender(voice: str, gender: str) -> bool:
     v = (voice or "").lower()
     if gender == "female":
@@ -294,11 +302,16 @@ async def synth_line(
     gender = infer_gender(speaker)
     age_group = infer_age_group(speaker)
     rate = voice_rate(gender, age_group)
+    pitch = voice_pitch(gender, age_group)
     pool = ADULT_FEMALE_VOICES if gender == "female" else ADULT_MALE_VOICES
     candidates = [voice] + [v for v in pool if v != voice]
 
     for cand in candidates[:3]:
-        for attempt_args in ({"rate": rate}, {}):
+        for attempt_args in (
+            {"rate": rate, "pitch": pitch},
+            {"rate": rate},
+            {},
+        ):
             try:
                 comm = edge_tts.Communicate(text=text, voice=cand, **attempt_args)
                 await asyncio.wait_for(comm.save(str(out_mp3)), timeout=20)
@@ -372,22 +385,23 @@ async def animate_scene_clip(
             return
 
     frames = max(1, int(round(dur * fps)))
+    n = max(1, frames)
     mode = seg_i % 3
     vf = []
 
     if img_path:
         src = ["-loop", "1", "-i", str(img_path)]
         if mode == 1:
-            z_expr = "min(zoom+0.0014,1.15)"
+            z_expr = f"1.0+0.14*(on/{n})"
             x_expr = "iw/2-(iw/zoom/2)"
             y_expr = "ih/2-(ih/zoom/2)"
         elif mode == 2:
-            z_expr = "1.12"
-            x_expr = f"(iw-iw/zoom)*({frames}-on)/{max(1, frames)}"
+            z_expr = "1.14"
+            x_expr = f"(iw-iw/zoom)*({n}-on)/{n}"
             y_expr = "ih/2-(ih/zoom/2)"
         else:
-            z_expr = "max(1.14-0.0010*on,1.0)"
-            x_expr = f"(iw-iw/zoom)*on/{max(1, frames)}"
+            z_expr = f"1.14-0.12*(on/{n})"
+            x_expr = f"(iw-iw/zoom)*(on/{n})"
             y_expr = "ih/2-(ih/zoom/2)"
 
         vf.append(
