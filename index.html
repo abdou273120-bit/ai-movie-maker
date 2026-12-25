@@ -217,11 +217,24 @@ Scene: Traditional Basra room at night.
         .replace(/"/g, "&quot;");
     }
 
-    function readFileAsDataURL(file) {
+    function readCompressedImage(file, maxWidth = 1280, quality = 0.82) {
       return new Promise((resolve) => {
         if (!file) return resolve(null);
         const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL("image/jpeg", quality));
+          };
+          img.onerror = () => resolve(reader.result);
+          img.src = reader.result;
+        };
         reader.readAsDataURL(file);
       });
     }
@@ -236,7 +249,7 @@ Scene: Traditional Basra room at night.
         return;
       }
 
-      const imageData = await readFileAsDataURL(file);
+      const imageData = await readCompressedImage(file);
       scenes.push({
         id: scenes.length + 1,
         prompt,
@@ -314,13 +327,17 @@ Scene: Traditional Basra room at night.
 
       const btn = document.getElementById("buildBtn");
       btn.disabled = true;
-      setStatus("جاري توليد الفيلم مباشرة (قد يستغرق دقيقة تقريباً إذا كان السيرفر في وضع السبات)...");
+      setStatus("جاري إرسال الطلب وتوليد الفيلم (قد يستغرق دقيقة إذا كان السيرفر يستيقظ)...");
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 180000);
 
       try {
         const res = await fetch(`${API_BASE}/generate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(buildPayload())
+          body: JSON.stringify(buildPayload()),
+          signal: controller.signal
         });
 
         if (!res.ok) {
@@ -348,8 +365,13 @@ Scene: Traditional Basra room at night.
 
         setStatus(report, `<a href="${fullUrl}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
       } catch (err) {
-        setStatus(`خطأ: ${err.message}`);
+        if (err.name === "AbortError") {
+          setStatus("خطأ: انتهت مهلة الانتظار (أكثر من 3 دقائق). جرّب بمشهد أقصر أو بدون صورة.");
+        } else {
+          setStatus(`خطأ: ${err.message} — تأكد أن الاتصال مستقر وأنك عطّلت أي مانع إعلانات/تتبع على الرابط.`);
+        }
       } finally {
+        clearTimeout(timer);
         btn.disabled = false;
       }
     }
