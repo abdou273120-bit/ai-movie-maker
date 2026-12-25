@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>صانع الأفلام - Storyboard</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0b1320; color: #f1f5f9; margin: 0; padding: 16px; }
+    .box { max-width: 720px; margin: 0 auto; background: #132035; border: 1px solid #2b4162; border-radius: 14px; padding: 16px; }
+    h1 { margin: 0 0 12px; font-size: 20px; color: #38bdf8; }
+    .row { display: grid; gap: 10px; margin-bottom: 12px; }
+    input, textarea, button { font-family: inherit; border-radius: 10px; border: 1px solid #334155; padding: 10px; background: #0b1320; color: #fff; }
+    textarea { min-height: 70px; resize: vertical; }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+    button { cursor: pointer; font-weight: bold; border: none; }
+    .primary { background: #0ea5e9; color: #04131f; }
+    .success { background: #10b981; color: #041f16; }
+    .danger { background: #ef4444; color: #fff; padding: 6px 10px; }
+    .scene { background: #0b1320; border: 1px solid #243652; border-radius: 12px; padding: 12px; margin-top: 10px; display: flex; gap: 12px; align-items: flex-start; }
+    .scene img { width: 92px; height: 64px; object-fit: cover; border-radius: 8px; background: #1e293b; }
+    .meta { flex: 1; font-size: 13px; }
+    .muted { color: #94a3b8; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>🎬 منشئ سيناريو الفيلم (JSON Storyboard)</h1>
+
+    <div class="row">
+      <input id="movieTitle" placeholder="عنوان الفيلم (مثال: أسرار الأعماق)" value="فيلم تجريبي" />
+      <textarea id="promptInput" placeholder="البرومبت (مثال: Cinematic wide shot of a lighthouse in storm)"></textarea>
+      <div style="display:flex; gap:10px;">
+        <input id="durationInput" type="number" min="1" max="30" value="4" style="width:120px;" title="المدة بالثواني" />
+        <input id="narrationInput" placeholder="التعليق / الترجمة (اختياري)" style="flex:1;" />
+      </div>
+      <input id="imageInput" type="file" accept="image/*" />
+    </div>
+
+    <div class="btns">
+      <button class="primary" onclick="addScene()">➕ إضافة مشهد</button>
+      <button class="success" onclick="downloadJSON()">⬇️ تحميل storyboard.json</button>
+    </div>
+
+    <div id="scenesList"></div>
+  </div>
+
+  <script>
+    const scenes = [];
+
+    function readFileAsDataURL(file) {
+      return new Promise((resolve) => {
+        if (!file) return resolve(null);
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function addScene() {
+      const prompt = document.getElementById("promptInput").value.trim();
+      const durationSec = Math.max(1, Number(document.getElementById("durationInput").value || 4));
+      const narration = document.getElementById("narrationInput").value.trim();
+      const file = document.getElementById("imageInput").files[0];
+
+      if (!prompt && !file) {
+        alert("أدخل برومبت أو اختر صورة على الأقل.");
+        return;
+      }
+
+      const imageData = await readFileAsDataURL(file);
+      scenes.push({
+        id: scenes.length + 1,
+        prompt,
+        duration_sec: durationSec,
+        narration,
+        image_name: file ? file.name : null,
+        image_data: imageData
+      });
+
+      document.getElementById("promptInput").value = "";
+      document.getElementById("narrationInput").value = "";
+      document.getElementById("imageInput").value = "";
+      renderScenes();
+    }
+
+    function removeScene(index) {
+      scenes.splice(index, 1);
+      scenes.forEach((s, i) => s.id = i + 1);
+      renderScenes();
+    }
+
+    function renderScenes() {
+      const list = document.getElementById("scenesList");
+      list.innerHTML = scenes.map((s, idx) => `
+        <div class="scene">
+          ${s.image_data ? `<img src="${s.image_data}" alt="scene" />` : `<div style="width:92px;height:64px;border-radius:8px;background:#1e293b;display:flex;align-items:center;justify-content:center;">🎞️</div>`}
+          <div class="meta">
+            <strong>مشهد #${s.id}</strong> • <span class="muted">${s.duration_sec} ثانية</span>
+            <div>${s.prompt || "<span class='muted'>بدون برومبت</span>"}</div>
+            ${s.narration ? `<div class="muted">📝 ${s.narration}</div>` : ""}
+          </div>
+          <button class="danger" onclick="removeScene(${idx})">حذف</button>
+        </div>
+      `).join("");
+    }
+
+    function downloadJSON() {
+      const payload = {
+        title: document.getElementById("movieTitle").value.trim() || "Untitled Movie",
+        fps: 24,
+        resolution: "1280x720",
+        scenes
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "storyboard.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  </script>
+</body>
+</html>
