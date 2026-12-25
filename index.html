@@ -62,11 +62,11 @@ AUDIO RULES: characters remain silent.
     const API_BASE = "https://ai-movie-maker-l3bt.onrender.com";
     const scenes = [];
 
-    const MALE_VOICES = [
-      "ar-DZ-IsmaelNeural", "ar-SA-HamedNeural", "ar-EG-ShakirNeural",
-      "ar-IQ-BasselNeural", "ar-MA-JamalNeural", "ar-TN-HediNeural", "ar-LB-RamiNeural"
+    const ADULT_MALE_VOICES = [
+      "ar-SA-HamedNeural", "ar-DZ-IsmaelNeural", "ar-IQ-BasselNeural",
+      "ar-MA-JamalNeural", "ar-TN-HediNeural", "ar-LB-RamiNeural"
     ];
-    const FEMALE_VOICES = [
+    const ADULT_FEMALE_VOICES = [
       "ar-EG-SalmaNeural", "ar-SY-AmanyNeural", "ar-JO-SanaNeural", "ar-QA-AmalNeural"
     ];
     const IGNORED_TAGS = new Set([
@@ -79,7 +79,23 @@ AUDIO RULES: characters remain silent.
       "lip synchronization", "no character dialogue", "scene:",
       "camera", "lighting", "background", "animation", "style"
     ];
-    const FEMALE_HINTS = ["أم", "ام", "بنت", "ابنة", "سيرين", "ليلى", "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية"];
+    const STRONG_MALE_PREFIXES = [
+      "أب ", "اب ", "أبو ", "ابو ", "أبو", "ابو",
+      "شيخ", "راوي", "جد ", "جد", "رجل", "ولد", "غلام", "ملك", "بطل"
+    ];
+    const STRONG_FEMALE_PREFIXES = [
+      "أم ", "ام ", "أم", "ام", "جدة", "بنت", "ابنة",
+      "زوجة", "امرأة", "فتاة", "راوية", "طفلة"
+    ];
+    const FEMALE_HINTS = ["ليلى", "مريم", "فاطمة", "سارة", "عائشة", "خديجة", "زينب"];
+
+    function inferGenderClient(speaker) {
+      const s = (speaker || "").trim().toLowerCase();
+      if (STRONG_MALE_PREFIXES.some(p => s.startsWith(p))) return "male";
+      if (STRONG_FEMALE_PREFIXES.some(p => s.startsWith(p))) return "female";
+      if (FEMALE_HINTS.some(h => s.includes(h))) return "female";
+      return "male";
+    }
 
     function extractSpeakers(text) {
       const rawLines = (text || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -132,8 +148,8 @@ AUDIO RULES: characters remain silent.
       for (const sc of allScenes) {
         for (const sp of extractSpeakers(sc.prompt)) {
           if (map[sp]) continue;
-          const isFemale = FEMALE_HINTS.some(x => sp.toLowerCase().includes(x));
-          const pool = isFemale ? FEMALE_VOICES : MALE_VOICES;
+          const isFemale = inferGenderClient(sp) === "female";
+          const pool = isFemale ? ADULT_FEMALE_VOICES : ADULT_MALE_VOICES;
           const start = hashNum(sp) % pool.length;
           let chosen = null;
           for (let i = 0; i < pool.length; i++) {
