@@ -43,6 +43,13 @@ FEMALE_VOICES = [
     "ar-QA-AmalNeural",
 ]
 
+VOICE_PROFILES = {
+    "ar-EG-SalmaNeural": {"rate": "-4%", "pitch": "-2Hz"},
+    "ar-SY-AmanyNeural": {"rate": "+0%", "pitch": "+4Hz"},
+    "ar-JO-SanaNeural": {"rate": "+2%", "pitch": "+6Hz"},
+    "ar-QA-AmalNeural": {"rate": "-2%", "pitch": "+0Hz"},
+}
+
 IGNORED_TAGS = {
     "scene", "animation", "background", "camera", "lighting",
     "audio", "style", "shot", "duration", "fps", "resolution",
@@ -240,9 +247,19 @@ def synth_gtts_pitched(text: str, out_mp3: Path, gender: str) -> bool:
 
 async def synth_line(text: str, speaker: str, voice: str, out_mp3: Path, stats: dict) -> bool:
     gender = infer_gender(speaker)
+    sp_low = (speaker or "").lower()
+    prof = VOICE_PROFILES.get(voice, {"rate": "+0%", "pitch": "+0Hz"})
+    rate, pitch = prof["rate"], prof["pitch"]
+
+    if gender == "female":
+        if any(k in sp_low for k in ("أم", "ام", "زوجة", "امرأة")):
+            rate, pitch = "-6%", "-4Hz"
+        elif any(k in sp_low for k in ("بنت", "ابنة", "فتاة", "طفلة")):
+            rate, pitch = "+4%", "+8Hz"
+
     try:
-        comm = edge_tts.Communicate(text=text, voice=voice)
-        await asyncio.wait_for(comm.save(str(out_mp3)), timeout=12)
+        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+        await asyncio.wait_for(comm.save(str(out_mp3)), timeout=20)
         if out_mp3.exists() and out_mp3.stat().st_size > 200:
             stats["edge"] += 1
             return True
@@ -304,78 +321,101 @@ async def generate_movie(payload: StoryboardPayload):
 
     for idx, s in enumerate(payload.scenes, start=1):
         lines = extract_voiced_lines(s.prompt)
-        part_files = []
-        captions = []
+        voiced_segments = []
 
         for l_idx, (speaker, text) in enumerate(lines, start=1):
-            if speaker not in speaker_voices:
-                speaker_voices[speaker] = auto_voice_for_speaker(speaker, used_voices)
-            voice = speaker_voices[speaker]
+            voice = payload.voice_map.get(speaker)
+            if not voice:
+                if speaker not in speaker_voices:
+                    speaker_voices[speaker] = auto_voice_for_speaker(speaker, used_voices)
+                voice = speaker_voices[speaker]
+            else:
+                speaker_voices[speaker] = voice
+
             mp3 = work / f"s{idx:02d}_l{l_idx:02d}.mp3"
             if await synth_line(text, speaker, voice, mp3, stats):
-                part_files.append(mp3)
-                captions.append(f"{speaker}: {text}")
+                voiced_segments.append((speaker, text, mp3))
                 stats["ok"] += 1
             else:
                 stats["fail"] += 1
 
-        scene_wav = work / f"s{idx:02d}.wav"
-        has_audio = False
-        if part_files:
-            lst = work / f"s{idx:02d}.txt"
-            lst.write_text("\n".join(f"file '{p.resolve()}'" for p in part_files), encoding="utf-8")
-            subprocess.run([
-                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-                "-i", str(lst), "-ar", "44100", "-ac", "2", str(scene_wav)
-            ], check=True)
-            has_audio = True
-
-        dur = float(max(1, int(s.duration_sec or 8)))
-        if has_audio:
-            dur = max(dur, get_duration(scene_wav) + 0.3)
-
-        frames = max(1, int(round(dur * fps)))
-        vf = []
-
+        img_path = None
         if s.image_data and "," in s.image_data:
             header, b64 = s.image_data.split(",", 1)
             ext = ".png" if "png" in header else ".jpg"
-            img = work / f"img_{idx:02d}{ext}"
-            img.write_bytes(base64.b64decode(b64))
-            src = ["-loop", "1", "-i", str(img)]
-            vf.append(
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
-                f"zoompan=z='min(zoom+0.0012,1.12)':d={frames}:s={width}x{height}:fps={fps}"
-            )
+            img_path = work / f"img_{idx:02d}{ext}"
+            img_path.write_bytes(base64.b64decode(b64))
+
+        sub_clips = []
+        if voiced_segments:
+            for seg_i, (speaker, text, mp3) in enumerate(voiced_segments, start=1):
+                seg_dur = get_duration(mp3) + 0.15
+                seg_frames = max(1, int(round(seg_dur * fps)))
+                vf = []
+                if img_path:
+                    src = ["-loop", "1", "-i", str(img_path)]
+                    vf.append(
+                        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+                        f"zoompan=z='min(zoom+0.001,1.12)':d={seg_frames}:s={width}x{height}:fps={fps}"
+                    )
+                else:
+                    src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s={width}x{height}:r={fps}:d={seg_dur}"]
+
+                if font_path:
+                    safe = escape_drawtext(f"{speaker}: {text}"[:140])
+                    vf.append(
+                        f"drawbox=x=0:y=ih-110:w=iw:h=110:color=black@0.55:t=fill,"
+                        f"drawtext=fontfile='{font_path}':text='{safe}':fontcolor=white:fontsize=28:x=(w-text_w)/2:y=h-70"
+                    )
+
+                seg_mp4 = work / f"s{idx:02d}_seg{seg_i:02d}.mp4"
+                subprocess.run([
+                    "ffmpeg", "-y", *src, "-i", str(mp3),
+                    "-vf", ",".join(vf) if vf else "null",
+                    "-t", f"{seg_dur:.2f}",
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k",
+                    "-shortest", str(seg_mp4)
+                ], check=True)
+                sub_clips.append(seg_mp4)
+
+            seg_lst = work / f"s{idx:02d}_segs.txt"
+            seg_lst.write_text("\n".join(f"file '{p.resolve()}'" for p in sub_clips), encoding="utf-8")
+            clip = work / f"clip_{idx:02d}.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                "-i", str(seg_lst),
+                "-c:v", "copy", "-c:a", "copy",
+                str(clip)
+            ], check=True)
+            clips.append(clip)
         else:
-            src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s={width}x{height}:r={fps}:d={dur}"]
-
-        caption_txt = " | ".join(captions)
-        if caption_txt and font_path:
-            safe = escape_drawtext(caption_txt[:150])
-            vf.append(
-                f"drawbox=x=0:y=ih-110:w=iw:h=110:color=black@0.55:t=fill,"
-                f"drawtext=fontfile='{font_path}':text='{safe}':fontcolor=white:fontsize=28:x=(w-text_w)/2:y=h-70"
-            )
-
-        audio_src = (
-            ["-i", str(scene_wav)]
-            if has_audio
-            else ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
-        )
-        clip = work / f"clip_{idx:02d}.mp4"
-
-        subprocess.run([
-            "ffmpeg", "-y", *src, *audio_src,
-            "-vf", ",".join(vf) if vf else "null",
-            "-t", f"{dur:.2f}",
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k",
-            "-shortest", str(clip)
-        ], check=True)
-        clips.append(clip)
+            dur = float(max(1, int(s.duration_sec or 8)))
+            frames = max(1, int(round(dur * fps)))
+            vf = []
+            if img_path:
+                src = ["-loop", "1", "-i", str(img_path)]
+                vf.append(
+                    f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+                    f"zoompan=z='min(zoom+0.0012,1.12)':d={frames}:s={width}x{height}:fps={fps}"
+                )
+            else:
+                src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s={width}x{height}:r={fps}:d={dur}"]
+            audio_src = ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+            clip = work / f"clip_{idx:02d}.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", *src, *audio_src,
+                "-vf", ",".join(vf) if vf else "null",
+                "-t", f"{dur:.2f}",
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k",
+                "-shortest", str(clip)
+            ], check=True)
+            clips.append(clip)
 
     concat_txt = work / "concat.txt"
     concat_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in clips), encoding="utf-8")
