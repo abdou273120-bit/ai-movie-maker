@@ -22,7 +22,7 @@ scenes = data.get("scenes", [])
 work = Path("build_work")
 work.mkdir(exist_ok=True)
 
-VOICE_MAP = {
+DEFAULT_VOICE_MAP = {
     "الراوي": "ar-DZ-IsmaelNeural",
     "narrator": "ar-DZ-IsmaelNeural",
     "سيرين": "ar-EG-SalmaNeural",
@@ -31,35 +31,69 @@ VOICE_MAP = {
 }
 
 FALLBACK_VOICES = [
+    "ar-DZ-IsmaelNeural",
+    "ar-EG-SalmaNeural",
+    "ar-SA-HamedNeural",
+    "ar-SY-AmanyNeural",
     "ar-EG-ShakirNeural",
     "ar-JO-SanaNeural",
     "ar-IQ-BasselNeural",
     "ar-MA-JamalNeural",
     "ar-TN-HediNeural",
+    "ar-LB-RamiNeural",
+    "ar-QA-AmalNeural",
 ]
 
-assigned_voices = dict(VOICE_MAP)
+# أولوية قصوى لتوزيع الأصوات القادم من storyboard.json لضمان عدم الخلط بين المشاهد
+assigned_voices: dict[str, str] = {}
+raw_voice_map = data.get("voice_map") or {}
+if isinstance(raw_voice_map, dict):
+    for speaker, voice in raw_voice_map.items():
+        if isinstance(speaker, str) and isinstance(voice, str) and speaker.strip() and voice.strip():
+            assigned_voices[speaker.strip()] = voice.strip()
+            assigned_voices[speaker.strip().lower()] = voice.strip()
+
+for speaker, voice in DEFAULT_VOICE_MAP.items():
+    if speaker not in assigned_voices:
+        assigned_voices[speaker] = voice
+    if speaker.lower() not in assigned_voices:
+        assigned_voices[speaker.lower()] = voice
+
 fallback_idx = 0
+
+IGNORED_TAGS = {
+    "scene", "animation", "background", "camera", "lighting",
+    "audio", "style", "shot", "duration", "fps", "resolution",
+}
 
 
 def get_voice_for_speaker(speaker: str) -> str:
     global fallback_idx
     key = speaker.strip()
+    key_lower = key.lower()
+
     if key in assigned_voices:
         return assigned_voices[key]
-    voice = FALLBACK_VOICES[fallback_idx % len(FALLBACK_VOICES)]
-    fallback_idx += 1
-    assigned_voices[key] = voice
-    return voice
+    if key_lower in assigned_voices:
+        assigned_voices[key] = assigned_voices[key_lower]
+        return assigned_voices[key_lower]
+
+    used_voices = set(assigned_voices.values())
+    chosen = next((v for v in FALLBACK_VOICES if v not in used_voices), None)
+    if not chosen:
+        chosen = FALLBACK_VOICES[fallback_idx % len(FALLBACK_VOICES)]
+        fallback_idx += 1
+
+    assigned_voices[key] = chosen
+    assigned_voices[key_lower] = chosen
+    return chosen
 
 
 def parse_lines_from_scene(scene: dict) -> list[tuple[str, str]]:
-    """يرجع قائمة (الشخصية, النص) من البرومبت أو من narration كاحتياط."""
     prompt = (scene.get("prompt") or "").strip()
     narration = (scene.get("narration") or "").strip()
 
-    lines = []
-    # استخراج أسطر مثل: "سيرين: مرحبا" أو "Narrator: Hello"
+    lines: list[tuple[str, str]] = []
     for raw_line in prompt.splitlines():
         line = raw_line.strip()
         if not line:
@@ -67,16 +101,18 @@ def parse_lines_from_scene(scene: dict) -> list[tuple[str, str]]:
         m = re.match(r"^([^:\n]{1,30})\s*:\s*(.+)$", line)
         if m:
             speaker, text = m.group(1).strip(), m.group(2).strip()
-            # تجاهل أسطر الوصف البصري الإنجليزية العامة إذا لم تكن حواراً
-            if speaker.lower() in {"scene", "animation", "background", "camera", "lighting", "audio"}:
+            if speaker.lower() in IGNORED_TAGS:
                 continue
             lines.append((speaker, text))
 
     if lines:
         return lines
 
-    # إذا لم يجد حواراً بصيغة (اسم: نص)، يبحث عن جملة بعد Narrator/Audio أو يستعمل narration
-    audio_match = re.search(r"(?:narrator\s+continues|الراوي)\s*[:\-–]?\s*(.+)", prompt, re.IGNORECASE)
+    audio_match = re.search(
+        r"(?:narrator\s+continues|الراوي)\s*[:\-–]?\s*(.+)",
+        prompt,
+        re.IGNORECASE,
+    )
     if audio_match:
         return [("الراوي", audio_match.group(1).strip())]
 
@@ -119,16 +155,15 @@ def find_arabic_font() -> str | None:
 
 
 font_path = find_arabic_font()
-clip_paths = []
+clip_paths: list[Path] = []
 
 for idx, s in enumerate(scenes, start=1):
     base_dur = max(1, int(s.get("duration_sec", 4)))
     img_data = s.get("image_data")
     lines = parse_lines_from_scene(s)
 
-    # توليد صوت كل شخصية على حدة ثم دمجه بالترتيب داخل المشهد
-    line_audios = []
-    captions_text = []
+    line_audios: list[Path] = []
+    captions_text: list[str] = []
 
     for l_idx, (speaker, text) in enumerate(lines, start=1):
         voice = get_voice_for_speaker(speaker)
@@ -146,7 +181,10 @@ for idx, s in enumerate(scenes, start=1):
 
     if line_audios:
         list_txt = work / f"s{idx:02d}_audio.txt"
-        list_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in line_audios), encoding="utf-8")
+        list_txt.write_text(
+            "\n".join(f"file '{p.resolve()}'" for p in line_audios),
+            encoding="utf-8",
+        )
         subprocess.run([
             "ffmpeg", "-y", "-f", "concat", "-safe", "0",
             "-i", str(list_txt), "-ar", "44100", "-ac", "2", str(scene_audio)
@@ -160,7 +198,7 @@ for idx, s in enumerate(scenes, start=1):
     total_frames = max(1, int(round(dur * fps)))
     clip_out = work / f"clip_{idx:02d}.mp4"
 
-    vf_parts = []
+    vf_parts: list[str] = []
     if img_data and "," in img_data:
         header, b64 = img_data.split(",", 1)
         ext = ".png" if "png" in header else ".jpg"
@@ -201,7 +239,10 @@ for idx, s in enumerate(scenes, start=1):
     clip_paths.append(clip_out)
 
 concat_file = work / "list.txt"
-concat_file.write_text("\n".join(f"file '{p.resolve()}'" for p in clip_paths), encoding="utf-8")
+concat_file.write_text(
+    "\n".join(f"file '{p.resolve()}'" for p in clip_paths),
+    encoding="utf-8",
+)
 
 subprocess.run([
     "ffmpeg", "-y", "-f", "concat", "-safe", "0",
@@ -211,4 +252,4 @@ subprocess.run([
     "movie.mp4"
 ], check=True)
 
-print("Done: movie.mp4 with multi-speaker voices from prompt")
+print("Done: movie.mp4 with voice_map priority & multi-speaker isolation")
