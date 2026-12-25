@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import re
 import subprocess
@@ -60,15 +61,20 @@ class StoryboardPayload(BaseModel):
 def parse_lines(prompt: str) -> list[tuple[str, str]]:
     lines = []
     for raw in (prompt or "").splitlines():
-        line = raw.strip()
+        line = raw.strip().lstrip("•-*# ")
         if not line:
             continue
-        m = re.match(r"^([^:\n]{1,30})\s*:\s*(.+)$", line)
+        m = re.match(r"^([^:\n]{1,35})\s*:\s*(.+)$", line)
         if m:
             speaker, text = m.group(1).strip(), m.group(2).strip()
             if speaker.lower() in IGNORED_TAGS:
                 continue
             lines.append((speaker, text))
+
+    if not lines and (prompt or "").strip():
+        cleaned = re.sub(r"\s+", " ", prompt).strip()
+        lines.append(("الراوي", cleaned[:300]))
+
     return lines
 
 
@@ -85,9 +91,23 @@ def escape_drawtext(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-async def synth(text: str, voice: str, out_mp3: Path):
-    comm = edge_tts.Communicate(text=text, voice=voice)
-    await comm.save(str(out_mp3))
+async def synth_with_fallback(
+    text: str,
+    preferred_voice: str,
+    out_mp3: Path,
+    errors_out: list[str],
+) -> str | None:
+    candidates = [preferred_voice] + [v for v in VOICE_POOL if v != preferred_voice]
+    for voice in candidates:
+        try:
+            comm = edge_tts.Communicate(text=text, voice=voice)
+            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=25)
+            if out_mp3.exists() and out_mp3.stat().st_size > 200:
+                return voice
+            errors_out.append(f"{voice}: ملف صوتي فارغ أو صغير جداً")
+        except Exception as e:
+            errors_out.append(f"{voice}: {type(e).__name__}: {e}")
+    return None
 
 
 def find_font() -> str | None:
@@ -111,6 +131,7 @@ async def generate_movie(payload: StoryboardPayload):
 
     assigned = {k.strip(): v.strip() for k, v in (payload.voice_map or {}).items() if k and v}
     pool_idx = 0
+    tts_stats = {"ok": 0, "fail": 0, "errors": []}
 
     def pick_voice(speaker: str) -> str:
         nonlocal pool_idx
@@ -135,13 +156,13 @@ async def generate_movie(payload: StoryboardPayload):
 
         for l_idx, (speaker, text) in enumerate(lines, start=1):
             mp3 = work / f"s{idx:02d}_l{l_idx:02d}.mp3"
-            try:
-                await synth(text, pick_voice(speaker), mp3)
-                if mp3.exists() and mp3.stat().st_size > 0:
-                    part_files.append(mp3)
-                    captions.append(f"{speaker}: {text}")
-            except Exception:
-                pass
+            used_voice = await synth_with_fallback(text, pick_voice(speaker), mp3, tts_stats["errors"])
+            if used_voice:
+                part_files.append(mp3)
+                captions.append(f"{speaker}: {text}")
+                tts_stats["ok"] += 1
+            else:
+                tts_stats["fail"] += 1
 
         scene_wav = work / f"s{idx:02d}.wav"
         has_audio = False
@@ -209,7 +230,14 @@ async def generate_movie(payload: StoryboardPayload):
         str(out_mp4)
     ], check=True)
 
-    return {"download_url": f"/download/{job_id}"}
+    return {
+        "download_url": f"/download/{job_id}",
+        "tts": tts_stats,
+        "scenes_parsed": [
+            {"scene": i + 1, "lines": parse_lines(sc.prompt)}
+            for i, sc in enumerate(payload.scenes)
+        ],
+    }
 
 
 @app.get("/download/{job_id}")
