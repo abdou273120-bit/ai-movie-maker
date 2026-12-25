@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import os
 import re
 import subprocess
 import tempfile
@@ -25,6 +26,9 @@ app.add_middleware(
 
 JOBS_DIR = Path(tempfile.gettempdir()) / "movie_jobs"
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+HF_VIDEO_SPACE = (os.getenv("HF_VIDEO_SPACE") or "").strip()
+HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
 
 ADULT_MALE_VOICES = [
     "ar-SA-HamedNeural",
@@ -319,6 +323,93 @@ async def synth_line(
     return False, voice
 
 
+def _try_hf_space_video(img_path: Path, prompt: str, out_mp4: Path) -> bool:
+    if not HF_VIDEO_SPACE or not img_path or not img_path.exists():
+        return False
+    try:
+        from gradio_client import Client, handle_file  # type: ignore
+    except Exception:
+        return False
+
+    try:
+        client = Client(HF_VIDEO_SPACE, token=HF_TOKEN)
+        result = client.predict(handle_file(str(img_path)), prompt)
+        src_file = None
+        if isinstance(result, str) and Path(result).exists():
+            src_file = Path(result)
+        elif isinstance(result, (list, tuple)):
+            for item in result:
+                if isinstance(item, str) and Path(item).exists():
+                    src_file = Path(item)
+                    break
+        if not src_file:
+            return False
+        subprocess.run([
+            "ffmpeg", "-y", "-i", str(src_file),
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
+            "-an", str(out_mp4)
+        ], check=True)
+        return out_mp4.exists() and out_mp4.stat().st_size > 1000
+    except Exception:
+        return False
+
+
+async def animate_scene_clip(
+    img_path: Path | None,
+    prompt: str,
+    seg_i: int,
+    dur: float,
+    fps: int,
+    width: int,
+    height: int,
+    out_raw_video: Path,
+    stats: dict,
+) -> None:
+    if img_path and HF_VIDEO_SPACE:
+        ok = await asyncio.to_thread(_try_hf_space_video, img_path, prompt, out_raw_video)
+        if ok:
+            stats["hf_video"] += 1
+            return
+
+    frames = max(1, int(round(dur * fps)))
+    mode = seg_i % 3
+    vf = []
+
+    if img_path:
+        src = ["-loop", "1", "-i", str(img_path)]
+        if mode == 1:
+            z_expr = "min(zoom+0.0014,1.15)"
+            x_expr = "iw/2-(iw/zoom/2)"
+            y_expr = "ih/2-(ih/zoom/2)"
+        elif mode == 2:
+            z_expr = "1.12"
+            x_expr = f"(iw-iw/zoom)*({frames}-on)/{max(1, frames)}"
+            y_expr = "ih/2-(ih/zoom/2)"
+        else:
+            z_expr = "max(1.14-0.0010*on,1.0)"
+            x_expr = f"(iw-iw/zoom)*on/{max(1, frames)}"
+            y_expr = "ih/2-(ih/zoom/2)"
+
+        vf.append(
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={frames}:s={width}x{height}:fps={fps},"
+            f"vignette=PI/6"
+        )
+    else:
+        src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s={width}x{height}:r={fps}:d={dur}"]
+
+    subprocess.run([
+        "ffmpeg", "-y", *src,
+        "-vf", ",".join(vf) if vf else "null",
+        "-t", f"{dur:.2f}",
+        "-r", str(fps),
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
+        "-an", str(out_raw_video)
+    ], check=True)
+    stats["ffmpeg_motion"] += 1
+
+
 def find_font() -> str | None:
     for p in [
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
@@ -338,7 +429,10 @@ def parse_resolution(res_str: str) -> tuple[int, int]:
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "video_provider": "hf_space" if HF_VIDEO_SPACE else "ffmpeg_motion",
+    }
 
 
 @app.post("/generate")
@@ -352,7 +446,10 @@ async def generate_movie(payload: StoryboardPayload):
 
     used_voices: set[str] = set()
     speaker_voices: dict[str, str] = {}
-    stats = {"ok": 0, "fail": 0, "edge": 0, "gtts": 0, "errors": []}
+    stats = {
+        "ok": 0, "fail": 0, "edge": 0, "gtts": 0,
+        "hf_video": 0, "ffmpeg_motion": 0, "errors": [],
+    }
 
     font_path = find_font()
     fps = max(12, min(20, int(payload.fps or 15)))
@@ -394,18 +491,23 @@ async def generate_movie(payload: StoryboardPayload):
         if voiced_segments:
             for seg_i, (speaker, text, mp3) in enumerate(voiced_segments, start=1):
                 seg_dur = get_duration(mp3) + 0.15
-                seg_frames = max(1, int(round(seg_dur * fps)))
-                vf = []
-                if img_path:
-                    src = ["-loop", "1", "-i", str(img_path)]
-                    vf.append(
-                        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
-                        f"zoompan=z='min(zoom+0.001,1.12)':d={seg_frames}:s={width}x{height}:fps={fps}"
-                    )
-                else:
-                    src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s={width}x{height}:r={fps}:d={seg_dur}"]
+                raw_vid = work / f"s{idx:02d}_raw{seg_i:02d}.mp4"
+                await animate_scene_clip(
+                    img_path=img_path,
+                    prompt=s.prompt,
+                    seg_i=seg_i,
+                    dur=seg_dur,
+                    fps=fps,
+                    width=width,
+                    height=height,
+                    out_raw_video=raw_vid,
+                    stats=stats,
+                )
 
+                vf = [
+                    f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+                ]
                 if font_path:
                     safe = escape_drawtext(f"{speaker}: {text}"[:140])
                     vf.append(
@@ -415,8 +517,8 @@ async def generate_movie(payload: StoryboardPayload):
 
                 seg_mp4 = work / f"s{idx:02d}_seg{seg_i:02d}.mp4"
                 subprocess.run([
-                    "ffmpeg", "-y", *src, "-i", str(mp3),
-                    "-vf", ",".join(vf) if vf else "null",
+                    "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(raw_vid), "-i", str(mp3),
+                    "-vf", ",".join(vf),
                     "-t", f"{seg_dur:.2f}",
                     "-r", str(fps),
                     "-map", "0:v:0", "-map", "1:a:0",
@@ -439,22 +541,22 @@ async def generate_movie(payload: StoryboardPayload):
             clips.append(clip)
         else:
             dur = float(max(1, int(s.duration_sec or 8)))
-            frames = max(1, int(round(dur * fps)))
-            vf = []
-            if img_path:
-                src = ["-loop", "1", "-i", str(img_path)]
-                vf.append(
-                    f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
-                    f"zoompan=z='min(zoom+0.0012,1.12)':d={frames}:s={width}x{height}:fps={fps}"
-                )
-            else:
-                src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s={width}x{height}:r={fps}:d={dur}"]
-            audio_src = ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+            raw_vid = work / f"s{idx:02d}_raw00.mp4"
+            await animate_scene_clip(
+                img_path=img_path,
+                prompt=s.prompt,
+                seg_i=0,
+                dur=dur,
+                fps=fps,
+                width=width,
+                height=height,
+                out_raw_video=raw_vid,
+                stats=stats,
+            )
             clip = work / f"clip_{idx:02d}.mp4"
             subprocess.run([
-                "ffmpeg", "-y", *src, *audio_src,
-                "-vf", ",".join(vf) if vf else "null",
+                "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(raw_vid),
+                "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
                 "-t", f"{dur:.2f}",
                 "-r", str(fps),
                 "-map", "0:v:0", "-map", "1:a:0",
