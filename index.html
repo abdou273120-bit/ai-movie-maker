@@ -33,8 +33,8 @@
 </head>
 <body>
   <div class="box">
-    <h1>🎬 منشئ الأفلام التلقائي (توزيع أصوات تلقائي + تجزئة)</h1>
-    <div class="sub">يوزّع الأصوات تلقائياً بلا خلط بين الشخصيات، ويولّد المشاهد واحداً تلو الآخر لتفادي انقطاع السيرفر.</div>
+    <h1>🎬 منشئ الأفلام التلقائي (Render + دفعات)</h1>
+    <div class="sub">يولّد كل مشهد لوحده على Render مع توزيع تلقائي للأصوات وفحص حقيقي لمسار الصوت.</div>
 
     <div class="card">
       <div class="grid-2" style="margin-bottom:8px;">
@@ -200,6 +200,12 @@
       document.getElementById("statusBox").innerHTML = escapeHtml(msg) + (linkHtml ? `\n${linkHtml}` : "");
     }
 
+    async function wakeServer() {
+      try {
+        await fetch(`${API_BASE}/health`, { method: "GET" });
+      } catch (_) {}
+    }
+
     async function postJson(url, body) {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 180000);
@@ -221,8 +227,12 @@
       const voiceMap = buildAutoMap(scenes);
       const jobIds = [];
       let edge = 0, gtts = 0, fail = 0;
+      const errors = [];
 
       try {
+        setStatus("⚡ إيقاظ السيرفر...");
+        await wakeServer();
+
         for (let i = 0; i < scenes.length; i++) {
           setStatus(`⏳ توليد المشهد ${i + 1} من ${scenes.length}...`);
           const data = await postJson(`${API_BASE}/generate`, { title, fps: 24, resolution: "1280x720", voice_map: voiceMap, scenes: [scenes[i]] });
@@ -230,16 +240,22 @@
           edge += data.tts?.edge || 0;
           gtts += data.tts?.gtts || 0;
           fail += data.tts?.fail || 0;
+          if (Array.isArray(data.tts?.errors)) errors.push(...data.tts.errors);
         }
 
         let url = `${API_BASE}/download/${jobIds[0]}`;
+        let audioOk = true;
         if (jobIds.length > 1) {
           setStatus(`🎬 دمج ${jobIds.length} مشاهد...`);
           const m = await postJson(`${API_BASE}/merge`, { title, job_ids: jobIds });
           url = `${API_BASE}${m.download_url}`;
+          audioOk = Boolean(m.has_audio_stream);
         }
 
-        setStatus(`✅ جاهز (${jobIds.length} مشاهد) | edge=${edge}, gtts=${gtts}, fail=${fail}`, `<a href="${url}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
+        let report = `✅ جاهز (${jobIds.length} مشاهد) | مسار الصوت: ${audioOk ? "موجود" : "غير موجود"}\n`;
+        report += `المحركات: edge=${edge}, gtts=${gtts}, فشل=${fail}`;
+        if (errors.length) report += `\nأخطاء: ${errors.slice(0, 4).join(" | ")}`;
+        setStatus(report, `<a href="${url}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
       } catch (e) {
         setStatus(`❌ خطأ: ${e.name === "AbortError" ? "انتهت المهلة" : e.message}`);
       } finally {
