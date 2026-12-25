@@ -2,3 +2,4 @@ fastapi==0.115.0
 uvicorn==0.30.6
 edge-tts
 gTTS==2.5.4
+gradio_client
