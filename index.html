@@ -14,7 +14,7 @@
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     @media (max-width: 600px) { .grid-2 { grid-template-columns: 1fr; } }
     input, textarea, button { font-family: inherit; border-radius: 10px; border: 1px solid #334155; padding: 10px; background: #0b1320; color: #fff; width: 100%; }
-    textarea { min-height: 110px; resize: vertical; }
+    textarea { min-height: 140px; resize: vertical; }
     .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
     button { cursor: pointer; font-weight: 700; border: none; width: auto; padding: 10px 14px; }
     button:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -33,19 +33,19 @@
 </head>
 <body>
   <div class="box">
-    <h1>🎬 منشئ الأفلام التلقائي (Render + دفعات)</h1>
-    <div class="sub">يولّد كل مشهد لوحده على Render مع توزيع تلقائي للأصوات وفحص حقيقي لمسار الصوت.</div>
+    <h1>🎬 منشئ الأفلام التلقائي (Render + [VO] صوت)</h1>
+    <div class="sub">الوصف البصري يبقى صامتاً، والصوت يُولّد فقط للأسطر الموسومة بـ [VO] أو الحوار العربي الصريح.</div>
 
     <div class="card">
       <div class="grid-2" style="margin-bottom:8px;">
         <input id="movieTitle" placeholder="عنوان الفيلم" value="فيلم كامل" />
         <input id="durationInput" type="number" min="1" max="60" value="8" placeholder="المدة بالثواني" />
       </div>
-      <textarea id="promptInput" placeholder="مثال:
-الراوي: في ذلك البيت البسيط كانت العائلة تترقب.
-سيرين: هل سمعت صوت الرياح؟
-أبوها: نعم يا ابنتي، ابقي قريبة." oninput="previewAutoVoices()"></textarea>
-      <div id="autoVoicesPreview" class="muted" style="margin:6px 0 8px;">الشخصيات: لا يوجد حوار بعد</div>
+      <textarea id="promptInput" placeholder="الوصف البصري يبقى بلا صوت، والصوت يكون بـ [VO]:
+Historical Arabian room at night, warm soft lighting.
+AUDIO RULES: characters remain silent.
+[VO] الراوي: &quot;وكان البيت، على بساطته، يحمل دفء الأسرة وطمأنينتها.&quot;" oninput="previewAutoVoices()"></textarea>
+      <div id="autoVoicesPreview" class="muted" style="margin:6px 0 8px;">الأصوات المكتشفة: لا يوجد [VO] بعد (سيخرج المشهد صامتاً)</div>
       <input id="imageInput" type="file" accept="image/*" style="margin-bottom:8px;" />
       <div class="btns">
         <button class="primary" onclick="addScene()">➕ إضافة مشهد</button>
@@ -71,21 +71,45 @@
     ];
     const IGNORED_TAGS = new Set([
       "scene", "animation", "background", "camera", "lighting",
-      "audio", "style", "shot", "duration", "fps", "resolution"
+      "audio", "style", "shot", "duration", "fps", "resolution",
+      "narrator voice-over", "audio rules"
     ]);
+    const SKIP_PREFIXES = [
+      "audio rules", "narrator voice-over", "lip movement",
+      "lip synchronization", "no character dialogue", "scene:",
+      "camera", "lighting", "background", "animation", "style"
+    ];
     const FEMALE_HINTS = ["أم", "ام", "بنت", "ابنة", "سيرين", "ليلى", "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية"];
 
     function extractSpeakers(text) {
       const out = [], seen = new Set();
       for (const raw of (text || "").split(/\r?\n/)) {
         const line = raw.trim().replace(/^[•\-*# ]+/, "");
-        const m = line.match(/^([^:\n]{1,35})\s*:\s*(.+)$/);
-        if (!m) continue;
-        const sp = m[1].trim();
-        const k = sp.toLowerCase();
-        if (IGNORED_TAGS.has(k) || seen.has(k)) continue;
-        seen.add(k);
-        out.push(sp);
+        if (!line) continue;
+        const low = line.toLowerCase();
+        if (SKIP_PREFIXES.some(p => low.startsWith(p))) continue;
+
+        const mTag = line.match(/^\[(?:vo|voice|tts|dialog|dialogue)\]\s*([^:\n]{1,35})\s*:\s*(.+)$/i);
+        if (mTag) {
+          const sp = mTag[1].trim();
+          const k = sp.toLowerCase();
+          if (!seen.has(k)) { seen.add(k); out.push(sp); }
+          continue;
+        }
+
+        const mAr = line.match(/^([^:\n]{1,35})\s*:\s*(.+)$/);
+        if (mAr) {
+          const sp = mAr[1].trim();
+          const txt = mAr[2].trim();
+          const k = sp.toLowerCase();
+          if (IGNORED_TAGS.has(k) || seen.has(k)) continue;
+          if (/[\u0600-\u06FF]/.test(txt)) { seen.add(k); out.push(sp); }
+          continue;
+        }
+
+        if (/^["“].+["”]$/.test(line) && /[\u0600-\u06FF]/.test(line)) {
+          if (!seen.has("الراوي")) { seen.add("الراوي"); out.push("الراوي"); }
+        }
       }
       return out;
     }
@@ -131,7 +155,7 @@
       const el = document.getElementById("autoVoicesPreview");
       el.innerHTML = keys.length
         ? "توزيع تلقائي: " + keys.map(k => `<span class="chip">${escapeHtml(k)} → ${map[k]}</span>`).join("")
-        : "الشخصيات: لا يوجد حوار بعد";
+        : "الأصوات المكتشفة: لا يوجد [VO] بعد (سيخرج المشهد صامتاً)";
     }
 
     function readCompressedImage(file, maxW = 960, q = 0.78) {
@@ -201,16 +225,19 @@
     }
 
     async function wakeServer() {
-      try {
-        await fetch(`${API_BASE}/health`, { method: "GET" });
-      } catch (_) {}
+      try { await fetch(`${API_BASE}/health`, { method: "GET" }); } catch (_) {}
     }
 
     async function postJson(url, body) {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 180000);
+      const t = setTimeout(() => ctrl.abort(), 300000);
       try {
-        const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal });
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: ctrl.signal
+        });
         const txt = await res.text();
         if (!res.ok) throw new Error(`HTTP ${res.status}: ${txt}`);
         return JSON.parse(txt);
@@ -235,7 +262,9 @@
 
         for (let i = 0; i < scenes.length; i++) {
           setStatus(`⏳ توليد المشهد ${i + 1} من ${scenes.length}...`);
-          const data = await postJson(`${API_BASE}/generate`, { title, fps: 24, resolution: "1280x720", voice_map: voiceMap, scenes: [scenes[i]] });
+          const data = await postJson(`${API_BASE}/generate`, {
+            title, fps: 24, resolution: "1280x720", voice_map: voiceMap, scenes: [scenes[i]]
+          });
           jobIds.push(data.job_id);
           edge += data.tts?.edge || 0;
           gtts += data.tts?.gtts || 0;
@@ -257,7 +286,7 @@
         if (errors.length) report += `\nأخطاء: ${errors.slice(0, 4).join(" | ")}`;
         setStatus(report, `<a href="${url}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
       } catch (e) {
-        setStatus(`❌ خطأ: ${e.name === "AbortError" ? "انتهت المهلة" : e.message}`);
+        setStatus(`❌ خطأ: ${e.name === "AbortError" ? "انتهت المهلة (5 دقائق)" : e.message}`);
       } finally {
         btn.disabled = false;
       }
