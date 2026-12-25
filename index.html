@@ -79,21 +79,26 @@ AUDIO RULES: characters remain silent.
       "lip synchronization", "no character dialogue", "scene:",
       "camera", "lighting", "background", "animation", "style"
     ];
-    const STRONG_MALE_PREFIXES = [
-      "أب ", "اب ", "أبو ", "ابو ", "أبو", "ابو",
-      "شيخ", "راوي", "جد ", "جد", "رجل", "ولد", "غلام", "ملك", "بطل"
+    const FEMALE_KEYWORDS = [
+      "أم", "ام", "جدة", "بنت", "ابنة", "زوجة",
+      "امرأة", "فتاة", "راوية", "طفلة", "صغيرة",
+      "ليلى", "مريم", "فاطمة", "سارة", "عائشة", "خديجة", "زينب"
     ];
-    const STRONG_FEMALE_PREFIXES = [
-      "أم ", "ام ", "أم", "ام", "جدة", "بنت", "ابنة",
-      "زوجة", "امرأة", "فتاة", "راوية", "طفلة"
+    const MALE_KEYWORDS = [
+      "أب", "اب", "أبو", "ابو", "شيخ", "راوي",
+      "جد", "رجل", "ولد", "غلام", "ملك", "بطل", "ابن"
     ];
-    const FEMALE_HINTS = ["ليلى", "مريم", "فاطمة", "سارة", "عائشة", "خديجة", "زينب"];
 
     function inferGenderClient(speaker) {
-      const s = (speaker || "").trim().toLowerCase();
-      if (STRONG_MALE_PREFIXES.some(p => s.startsWith(p))) return "male";
-      if (STRONG_FEMALE_PREFIXES.some(p => s.startsWith(p))) return "female";
-      if (FEMALE_HINTS.some(h => s.includes(h))) return "female";
+      const clean = (speaker || "").trim().toLowerCase().replace(/[^\u0600-\u06FF\s]/g, " ");
+      const tokens = [];
+      for (const tok of clean.split(/\s+/)) {
+        if (!tok) continue;
+        tokens.push(tok);
+        if (tok.startsWith("ال") && tok.length > 3) tokens.push(tok.slice(2));
+      }
+      if (tokens.some(t => FEMALE_KEYWORDS.includes(t))) return "female";
+      if (tokens.some(t => MALE_KEYWORDS.includes(t))) return "male";
       return "male";
     }
 
@@ -282,6 +287,7 @@ AUDIO RULES: characters remain silent.
       const jobIds = [];
       let edge = 0, gtts = 0, fail = 0;
       const errors = [];
+      let usedMapText = "";
 
       try {
         setStatus("⚡ إيقاظ السيرفر...");
@@ -298,6 +304,9 @@ AUDIO RULES: characters remain silent.
           gtts += data.tts?.gtts || 0;
           fail += data.tts?.fail || 0;
           if (Array.isArray(data.tts?.errors)) errors.push(...data.tts.errors);
+          if (data.voice_map_used) {
+            usedMapText = Object.entries(data.voice_map_used).map(([k, v]) => `${k}: ${v}`).join(" | ");
+          }
         }
 
         let url = `${API_BASE}/download/${jobIds[0]}`;
@@ -311,6 +320,7 @@ AUDIO RULES: characters remain silent.
 
         let report = `✅ جاهز (${jobIds.length} مشاهد) | مسار الصوت: ${audioOk ? "موجود" : "غير موجود"}\n`;
         report += `المحركات: edge=${edge}, gtts=${gtts}, فشل=${fail}`;
+        if (usedMapText) report += `\nالأصوات المنفذة: ${usedMapText}`;
         if (errors.length) report += `\nأخطاء: ${errors.slice(0, 4).join(" | ")}`;
         setStatus(report, `<a href="${url}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
       } catch (e) {
