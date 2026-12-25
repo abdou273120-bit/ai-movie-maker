@@ -46,10 +46,31 @@ FEMALE_VOICES = [
 IGNORED_TAGS = {
     "scene", "animation", "background", "camera", "lighting",
     "audio", "style", "shot", "duration", "fps", "resolution",
+    "narrator voice-over", "audio rules",
 }
 
-FEMALE_HINTS = ("أم", "ام", "بنت", "ابنة", "سيرين", "ليلى", "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية")
-MALE_HINTS = ("راوي", "أب", "اب", "أبو", "ابو", "رجل", "ولد", "ابن", "شيخ", "ملك", "بطل")
+SKIP_PREFIXES = (
+    "audio rules",
+    "narrator voice-over",
+    "lip movement",
+    "lip synchronization",
+    "no character dialogue",
+    "scene:",
+    "camera",
+    "lighting",
+    "background",
+    "animation",
+    "style",
+)
+
+FEMALE_HINTS = (
+    "أم", "ام", "بنت", "ابنة", "سيرين", "ليلى",
+    "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية",
+)
+MALE_HINTS = (
+    "راوي", "أب", "اب", "أبو", "ابو", "رجل",
+    "ولد", "ابن", "شيخ", "ملك", "بطل",
+)
 
 
 class SceneItem(BaseModel):
@@ -94,24 +115,48 @@ def split_chunks(text: str, max_len: int = 180) -> list[str]:
     return chunks
 
 
-def parse_lines(prompt: str) -> list[tuple[str, str]]:
+def extract_voiced_lines(prompt: str) -> list[tuple[str, str]]:
+    """يستخرج فقط الأسطر الموسومة للصوت ([VO] / [VOICE]) أو الحوار العربي الصريح."""
     lines = []
     for raw in (prompt or "").splitlines():
         line = raw.strip().lstrip("•-*# ")
         if not line:
             continue
-        m = re.match(r"^([^:\n]{1,35})\s*:\s*(.+)$", line)
-        if m:
-            speaker, text = m.group(1).strip(), m.group(2).strip()
+
+        low = line.lower()
+        if any(low.startswith(p) for p in SKIP_PREFIXES):
+            continue
+
+        # 1) صيغة صريحة بالرمز: [VO] الراوي: "النص"
+        m_tag = re.match(
+            r"^\[(?:vo|voice|tts|dialog|dialogue)\]\s*([^:\n]{1,35})\s*:\s*(.+)$",
+            line,
+            re.I,
+        )
+        if m_tag:
+            speaker = m_tag.group(1).strip()
+            text = m_tag.group(2).strip().strip('"').strip("“”")
+            for ch in split_chunks(text):
+                lines.append((speaker, ch))
+            continue
+
+        # 2) صيغة حوار عربي مباشر (اسم: نص) بشرط وجود حروف عربية في النص المنطوق
+        m_ar = re.match(r"^([^:\n]{1,35})\s*:\s*(.+)$", line)
+        if m_ar:
+            speaker = m_ar.group(1).strip()
+            text = m_ar.group(2).strip().strip('"').strip("“”")
             if speaker.lower() in IGNORED_TAGS:
                 continue
-            cleaned = text.strip().strip('"').strip("“”")
-            for ch in split_chunks(cleaned):
-                lines.append((speaker, ch))
+            if re.search(r"[\u0600-\u06FF]", text):
+                for ch in split_chunks(text):
+                    lines.append((speaker, ch))
+            continue
 
-    if not lines and (prompt or "").strip():
-        for ch in split_chunks(prompt):
-            lines.append(("الراوي", ch))
+        # 3) سطر عربي خالص بين علامتي تنصيص (تعليق صوتي)
+        if re.match(r'^["“].+["”]$', line) and re.search(r"[\u0600-\u06FF]", line):
+            clean = line.strip('"').strip("“”").strip()
+            for ch in split_chunks(clean):
+                lines.append(("الراوي", ch))
 
     return lines
 
@@ -182,7 +227,7 @@ def synth_gtts_pitched(text: str, out_mp3: Path, gender: str) -> bool:
     if gender == "male":
         subprocess.run([
             "ffmpeg", "-y", "-i", str(raw_mp3),
-            "-af", "asetrate=44100*0.80,aresample=44100,atempo=1.25",
+            "-af", "asetrate=44100*0.76,aresample=44100,atempo=1.30",
             "-c:a", "libmp3lame", "-q:a", "4", str(out_mp3)
         ], check=True)
     else:
@@ -196,7 +241,7 @@ async def synth_line(text: str, speaker: str, voice: str, out_mp3: Path, stats: 
     gender = infer_gender(speaker)
     try:
         comm = edge_tts.Communicate(text=text, voice=voice)
-        await asyncio.wait_for(comm.save(str(out_mp3)), timeout=6)
+        await asyncio.wait_for(comm.save(str(out_mp3)), timeout=12)
         if out_mp3.exists() and out_mp3.stat().st_size > 200:
             stats["edge"] += 1
             return True
@@ -257,7 +302,7 @@ async def generate_movie(payload: StoryboardPayload):
     clips = []
 
     for idx, s in enumerate(payload.scenes, start=1):
-        lines = parse_lines(s.prompt)
+        lines = extract_voiced_lines(s.prompt)
         part_files = []
         captions = []
 
@@ -313,7 +358,11 @@ async def generate_movie(payload: StoryboardPayload):
                 f"drawtext=fontfile='{font_path}':text='{safe}':fontcolor=white:fontsize=28:x=(w-text_w)/2:y=h-70"
             )
 
-        audio_src = ["-i", str(scene_wav)] if has_audio else ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+        audio_src = (
+            ["-i", str(scene_wav)]
+            if has_audio
+            else ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+        )
         clip = work / f"clip_{idx:02d}.mp4"
 
         subprocess.run([
