@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import re
 import subprocess
 import tempfile
@@ -25,22 +26,30 @@ app.add_middleware(
 JOBS_DIR = Path(tempfile.gettempdir()) / "movie_jobs"
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
-VOICE_POOL = [
+MALE_VOICES = [
     "ar-DZ-IsmaelNeural",
-    "ar-EG-SalmaNeural",
     "ar-SA-HamedNeural",
-    "ar-SY-AmanyNeural",
     "ar-EG-ShakirNeural",
-    "ar-JO-SanaNeural",
     "ar-IQ-BasselNeural",
     "ar-MA-JamalNeural",
     "ar-TN-HediNeural",
+    "ar-LB-RamiNeural",
+]
+
+FEMALE_VOICES = [
+    "ar-EG-SalmaNeural",
+    "ar-SY-AmanyNeural",
+    "ar-JO-SanaNeural",
+    "ar-QA-AmalNeural",
 ]
 
 IGNORED_TAGS = {
     "scene", "animation", "background", "camera", "lighting",
     "audio", "style", "shot", "duration", "fps", "resolution",
 }
+
+FEMALE_HINTS = ("أم", "ام", "بنت", "ابنة", "سيرين", "ليلى", "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية")
+MALE_HINTS = ("راوي", "أب", "اب", "أبو", "ابو", "رجل", "ولد", "ابن", "شيخ", "ملك", "بطل")
 
 
 class SceneItem(BaseModel):
@@ -59,6 +68,32 @@ class StoryboardPayload(BaseModel):
     scenes: list[SceneItem]
 
 
+class MergePayload(BaseModel):
+    title: str = "Untitled Movie"
+    job_ids: list[str]
+
+
+def split_chunks(text: str, max_len: int = 180) -> list[str]:
+    text = re.sub(r"\s+", " ", (text or "")).strip()
+    if not text:
+        return []
+    parts = re.split(r"(?<=[.!?؟،؛\n])\s+", text)
+    chunks, cur = [], ""
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        if len(cur) + len(p) + 1 <= max_len:
+            cur = f"{cur} {p}".strip()
+        else:
+            if cur:
+                chunks.append(cur)
+            cur = p[:max_len]
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 def parse_lines(prompt: str) -> list[tuple[str, str]]:
     lines = []
     for raw in (prompt or "").splitlines():
@@ -70,13 +105,47 @@ def parse_lines(prompt: str) -> list[tuple[str, str]]:
             speaker, text = m.group(1).strip(), m.group(2).strip()
             if speaker.lower() in IGNORED_TAGS:
                 continue
-            lines.append((speaker, text))
+            cleaned = text.strip().strip('"').strip("“”")
+            for ch in split_chunks(cleaned):
+                lines.append((speaker, ch))
 
     if not lines and (prompt or "").strip():
-        cleaned = re.sub(r"\s+", " ", prompt).strip()
-        lines.append(("الراوي", cleaned[:300]))
+        for ch in split_chunks(prompt):
+            lines.append(("الراوي", ch))
 
     return lines
+
+
+def infer_gender(speaker: str) -> str:
+    s = (speaker or "").strip().lower()
+    if any(h in s for h in FEMALE_HINTS):
+        return "female"
+    if any(h in s for h in MALE_HINTS):
+        return "male"
+    return "male"
+
+
+def auto_voice_for_speaker(speaker: str, used_voices: set[str]) -> str:
+    gender = infer_gender(speaker)
+    pool = FEMALE_VOICES if gender == "female" else MALE_VOICES
+    h = int(hashlib.md5(speaker.encode("utf-8")).hexdigest(), 16)
+    start = h % len(pool)
+
+    for i in range(len(pool)):
+        v = pool[(start + i) % len(pool)]
+        if v not in used_voices:
+            used_voices.add(v)
+            return v
+
+    other = MALE_VOICES if gender == "female" else FEMALE_VOICES
+    for v in other:
+        if v not in used_voices:
+            used_voices.add(v)
+            return v
+
+    v = pool[start]
+    used_voices.add(v)
+    return v
 
 
 def get_duration(path: Path) -> float:
@@ -92,43 +161,47 @@ def escape_drawtext(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def synth_gtts_sync(text: str, out_mp3: Path) -> bool:
-    tts = gTTS(text=text, lang="ar")
-    tts.save(str(out_mp3))
+def synth_gtts_pitched(text: str, out_mp3: Path, gender: str) -> bool:
+    raw_mp3 = out_mp3.with_suffix(".raw.mp3")
+    gTTS(text=text, lang="ar").save(str(raw_mp3))
+    if not raw_mp3.exists() or raw_mp3.stat().st_size <= 200:
+        return False
+
+    if gender == "male":
+        subprocess.run([
+            "ffmpeg", "-y", "-i", str(raw_mp3),
+            "-af", "asetrate=44100*0.80,aresample=44100,atempo=1.25",
+            "-c:a", "libmp3lame", "-q:a", "4", str(out_mp3)
+        ], check=True)
+    else:
+        raw_mp3.replace(out_mp3)
+
+    raw_mp3.unlink(missing_ok=True)
     return out_mp3.exists() and out_mp3.stat().st_size > 200
 
 
-async def synth_with_fallback(
-    text: str,
-    preferred_voice: str,
-    out_mp3: Path,
-    errors_out: list[str],
-    engine_stats: dict[str, int],
-) -> str | None:
-    candidates = [preferred_voice] + [v for v in VOICE_POOL if v != preferred_voice]
-    for voice in candidates:
-        try:
-            comm = edge_tts.Communicate(text=text, voice=voice)
-            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=20)
-            if out_mp3.exists() and out_mp3.stat().st_size > 200:
-                engine_stats["edge"] += 1
-                return f"edge:{voice}"
-        except Exception as e:
-            if len(errors_out) < 8:
-                errors_out.append(f"edge:{voice} -> {type(e).__name__}: {e}")
+async def synth_line(text: str, speaker: str, voice: str, out_mp3: Path, stats: dict) -> bool:
+    gender = infer_gender(speaker)
+    try:
+        comm = edge_tts.Communicate(text=text, voice=voice)
+        await asyncio.wait_for(comm.save(str(out_mp3)), timeout=6)
+        if out_mp3.exists() and out_mp3.stat().st_size > 200:
+            stats["edge"] += 1
+            return True
+    except Exception as e:
+        if len(stats["errors"]) < 5:
+            stats["errors"].append(f"edge:{voice} -> {type(e).__name__}")
 
     try:
-        ok = await asyncio.to_thread(synth_gtts_sync, text, out_mp3)
+        ok = await asyncio.to_thread(synth_gtts_pitched, text, out_mp3, gender)
         if ok:
-            engine_stats["gtts"] += 1
-            return "gtts:ar"
-        if len(errors_out) < 8:
-            errors_out.append("gtts:ar -> ملف صوتي فارغ")
+            stats["gtts"] += 1
+            return True
     except Exception as e:
-        if len(errors_out) < 8:
-            errors_out.append(f"gtts:ar -> {type(e).__name__}: {e}")
+        if len(stats["errors"]) < 5:
+            stats["errors"].append(f"gtts -> {type(e).__name__}")
 
-    return None
+    return False
 
 
 def find_font() -> str | None:
@@ -141,6 +214,13 @@ def find_font() -> str | None:
     return None
 
 
+def parse_resolution(res_str: str) -> tuple[int, int]:
+    m = re.match(r"^(\d{3,4})x(\d{3,4})$", (res_str or "").strip())
+    if not m:
+        return (1280, 720)
+    return (min(1280, max(480, int(m.group(1)))), min(720, max(360, int(m.group(2)))))
+
+
 @app.post("/generate")
 async def generate_movie(payload: StoryboardPayload):
     if not payload.scenes:
@@ -150,24 +230,13 @@ async def generate_movie(payload: StoryboardPayload):
     work = JOBS_DIR / job_id
     work.mkdir(parents=True, exist_ok=True)
 
-    assigned = {k.strip(): v.strip() for k, v in (payload.voice_map or {}).items() if k and v}
-    pool_idx = 0
-    tts_stats = {"ok": 0, "fail": 0, "edge": 0, "gtts": 0, "errors": []}
-
-    def pick_voice(speaker: str) -> str:
-        nonlocal pool_idx
-        if speaker in assigned:
-            return assigned[speaker]
-        used = set(assigned.values())
-        voice = next((v for v in VOICE_POOL if v not in used), None)
-        if not voice:
-            voice = VOICE_POOL[pool_idx % len(VOICE_POOL)]
-            pool_idx += 1
-        assigned[speaker] = voice
-        return voice
+    used_voices: set[str] = set()
+    speaker_voices: dict[str, str] = {}
+    stats = {"ok": 0, "fail": 0, "edge": 0, "gtts": 0, "errors": []}
 
     font_path = find_font()
-    fps = max(12, min(30, int(payload.fps or 24)))
+    fps = max(12, min(24, int(payload.fps or 24)))
+    width, height = parse_resolution(payload.resolution)
     clips = []
 
     for idx, s in enumerate(payload.scenes, start=1):
@@ -176,20 +245,16 @@ async def generate_movie(payload: StoryboardPayload):
         captions = []
 
         for l_idx, (speaker, text) in enumerate(lines, start=1):
+            if speaker not in speaker_voices:
+                speaker_voices[speaker] = auto_voice_for_speaker(speaker, used_voices)
+            voice = speaker_voices[speaker]
             mp3 = work / f"s{idx:02d}_l{l_idx:02d}.mp3"
-            used_engine = await synth_with_fallback(
-                text,
-                pick_voice(speaker),
-                mp3,
-                tts_stats["errors"],
-                tts_stats,
-            )
-            if used_engine:
+            if await synth_line(text, speaker, voice, mp3, stats):
                 part_files.append(mp3)
                 captions.append(f"{speaker}: {text}")
-                tts_stats["ok"] += 1
+                stats["ok"] += 1
             else:
-                tts_stats["fail"] += 1
+                stats["fail"] += 1
 
         scene_wav = work / f"s{idx:02d}.wav"
         has_audio = False
@@ -216,19 +281,19 @@ async def generate_movie(payload: StoryboardPayload):
             img.write_bytes(base64.b64decode(b64))
             src = ["-loop", "1", "-i", str(img)]
             vf.append(
-                f"scale=1280:720:force_original_aspect_ratio=decrease,"
-                f"pad=1280:720:(ow-iw)/2:(oh-ih)/2,"
-                f"zoompan=z='min(zoom+0.0015,1.15)':d={frames}:s=1280x720:fps={fps}"
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+                f"zoompan=z='min(zoom+0.0012,1.12)':d={frames}:s={width}x{height}:fps={fps}"
             )
         else:
-            src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s=1280x720:r={fps}:d={dur}"]
+            src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s={width}x{height}:r={fps}:d={dur}"]
 
         caption_txt = " | ".join(captions)
         if caption_txt and font_path:
-            safe = escape_drawtext(caption_txt[:160])
+            safe = escape_drawtext(caption_txt[:150])
             vf.append(
-                f"drawbox=x=0:y=ih-120:w=iw:h=120:color=black@0.55:t=fill,"
-                f"drawtext=fontfile='{font_path}':text='{safe}':fontcolor=white:fontsize=30:x=(w-text_w)/2:y=h-76"
+                f"drawbox=x=0:y=ih-110:w=iw:h=110:color=black@0.55:t=fill,"
+                f"drawtext=fontfile='{font_path}':text='{safe}':fontcolor=white:fontsize=28:x=(w-text_w)/2:y=h-70"
             )
 
         audio_src = ["-i", str(scene_wav)] if has_audio else ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
@@ -239,7 +304,7 @@ async def generate_movie(payload: StoryboardPayload):
             "-vf", ",".join(vf) if vf else "null",
             "-t", f"{dur:.2f}",
             "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k",
             "-shortest", str(clip)
         ], check=True)
@@ -252,19 +317,47 @@ async def generate_movie(payload: StoryboardPayload):
     subprocess.run([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0",
         "-i", str(concat_txt),
-        "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k",
+        "-c:v", "copy", "-c:a", "copy",
         str(out_mp4)
     ], check=True)
 
     return {
+        "job_id": job_id,
         "download_url": f"/download/{job_id}",
-        "tts": tts_stats,
-        "scenes_parsed": [
-            {"scene": i + 1, "lines": parse_lines(sc.prompt)}
-            for i, sc in enumerate(payload.scenes)
-        ],
+        "tts": stats,
+        "voice_map_used": speaker_voices,
     }
+
+
+@app.post("/merge")
+def merge_jobs(payload: MergePayload):
+    if not payload.job_ids:
+        raise HTTPException(status_code=400, detail="لا توجد مقاطع للدمج.")
+    inputs = []
+    for jid in payload.job_ids:
+        if not re.fullmatch(r"[a-f0-9]{10}", jid):
+            raise HTTPException(status_code=400, detail=f"معرف غير صالح: {jid}")
+        mp4 = JOBS_DIR / jid / "movie.mp4"
+        if not mp4.exists():
+            raise HTTPException(status_code=404, detail=f"المقطع غير موجود: {jid}")
+        inputs.append(mp4)
+
+    merged_id = uuid.uuid4().hex[:10]
+    work = JOBS_DIR / merged_id
+    work.mkdir(parents=True, exist_ok=True)
+    lst = work / "merge.txt"
+    lst.write_text("\n".join(f"file '{p.resolve()}'" for p in inputs), encoding="utf-8")
+    out_mp4 = work / "movie.mp4"
+
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+        "-i", str(lst),
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k",
+        str(out_mp4)
+    ], check=True)
+
+    return {"job_id": merged_id, "download_url": f"/download/{merged_id}"}
 
 
 @app.get("/download/{job_id}")
