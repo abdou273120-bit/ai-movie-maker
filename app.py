@@ -26,10 +26,9 @@ app.add_middleware(
 JOBS_DIR = Path(tempfile.gettempdir()) / "movie_jobs"
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
-# قوائم أصوات عربية متنوعة (مرتبة لتفادي التكرار)
+# قوائم أصوات مستقرة (تم إبعاد ar-EG-ShakirNeural بسبب ConnectionClosedBeforeAudio)
 ADULT_MALE_VOICES = [
     "ar-SA-HamedNeural",
-    "ar-EG-ShakirNeural",
     "ar-DZ-IsmaelNeural",
     "ar-IQ-BasselNeural",
     "ar-MA-JamalNeural",
@@ -64,15 +63,17 @@ SKIP_PREFIXES = (
     "style",
 )
 
+STRONG_MALE_PREFIXES = (
+    "أب ", "اب ", "أبو ", "ابو ", "أبو", "ابو",
+    "شيخ", "راوي", "جد ", "جد", "رجل", "ولد", "غلام", "ملك", "بطل",
+)
+STRONG_FEMALE_PREFIXES = (
+    "أم ", "ام ", "أم", "ام", "جدة", "بنت", "ابنة",
+    "زوجة", "امرأة", "فتاة", "راوية", "طفلة",
+)
 FEMALE_HINTS = (
-    "أم", "ام", "بنت", "ابنة", "سيرين", "ليلى",
-    "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية", "جدة", "عجوز",
+    "ليلى", "مريم", "فاطمة", "سارة", "عائشة", "خديجة", "زينب",
 )
-MALE_HINTS = (
-    "راوي", "أب", "اب", "أبو", "ابو", "رجل",
-    "ولد", "ابن", "شيخ", "ملك", "بطل", "جد", "عجوز",
-)
-
 CHILD_HINTS = ("طفل", "طفلة", "ولد", "بنت", "ابنة", "ابن", "صغير", "صغيرة", "غلام")
 ELDER_HINTS = ("شيخ", "عجوز", "جد", "جدة", "كبير في السن", "مسن", "مسنة", "هرم")
 
@@ -120,6 +121,7 @@ def split_chunks(text: str, max_len: int = 180) -> list[str]:
 
 
 def extract_voiced_lines(prompt: str) -> list[tuple[str, str]]:
+    """إذا وُجدت وسوم [VO] يُؤخذ ما بداخلها فقط؛ وإلا يُؤخذ الحوار العربي الصريح."""
     raw_lines = [ln.strip() for ln in (prompt or "").splitlines() if ln.strip()]
     has_vo = any(
         re.match(r"^\s*\[(?:vo|voice|tts|dialog|dialogue)\]", ln.lstrip("•-*# "), re.I)
@@ -167,10 +169,12 @@ def extract_voiced_lines(prompt: str) -> list[tuple[str, str]]:
 
 def infer_gender(speaker: str) -> str:
     s = (speaker or "").strip().lower()
+    if any(s.startswith(p) for p in STRONG_MALE_PREFIXES):
+        return "male"
+    if any(s.startswith(p) for p in STRONG_FEMALE_PREFIXES):
+        return "female"
     if any(h in s for h in FEMALE_HINTS):
         return "female"
-    if any(h in s for h in MALE_HINTS):
-        return "male"
     return "male"
 
 
@@ -183,14 +187,14 @@ def infer_age_group(speaker: str) -> str:
     return "adult"
 
 
-def voice_prosody(gender: str, age_group: str) -> tuple[str, str]:
+def voice_rate(gender: str, age_group: str) -> str:
     if age_group == "child":
-        return ("+8%", "+10Hz") if gender == "female" else ("+6%", "+8Hz")
+        return "+6%"
     if age_group == "elder":
-        return ("-10%", "-5Hz") if gender == "female" else ("-12%", "-6Hz")
+        return "-10%"
     if gender == "female":
-        return ("-2%", "+0Hz")
-    return ("-3%", "+0Hz")
+        return "-2%"
+    return "-3%"
 
 
 def auto_voice_for_speaker(speaker: str, used_voices: set[str]) -> str:
@@ -247,11 +251,10 @@ def synth_gtts_clean(text: str, out_mp3: Path, gender: str, age_group: str) -> b
     if not raw_mp3.exists() or raw_mp3.stat().st_size <= 200:
         return False
 
-    # fallback نظيف بلا تشويه معدني مفرط
     if gender == "male" and age_group == "elder":
-        af = "asetrate=44100*0.86,aresample=44100,atempo=1.16"
+        af = "asetrate=44100*0.85,aresample=44100,atempo=1.176"
     elif gender == "male":
-        af = "asetrate=44100*0.90,aresample=44100,atempo=1.11"
+        af = "asetrate=44100*0.88,aresample=44100,atempo=1.136"
     else:
         raw_mp3.replace(out_mp3)
         return out_mp3.exists() and out_mp3.stat().st_size > 200
@@ -268,11 +271,10 @@ def synth_gtts_clean(text: str, out_mp3: Path, gender: str, age_group: str) -> b
 async def synth_line(text: str, speaker: str, voice: str, out_mp3: Path, stats: dict) -> bool:
     gender = infer_gender(speaker)
     age_group = infer_age_group(speaker)
-    rate, pitch = voice_prosody(gender, age_group)
+    rate = voice_rate(gender, age_group)
 
-    # 1) محاولة edge-tts مع ضبط خفيف للسرعة والطبقة
+    # محاولة أولى مستقرة بدون pitch، ثم محاولة بسيطة بدون rate
     for attempt_args in (
-        {"rate": rate, "pitch": pitch},
         {"rate": rate},
         {},
     ):
@@ -286,7 +288,7 @@ async def synth_line(text: str, speaker: str, voice: str, out_mp3: Path, stats: 
             if len(stats["errors"]) < 5:
                 stats["errors"].append(f"edge:{voice} -> {type(e).__name__}")
 
-    # 2) fallback نظيف إلى gTTS
+    # fallback أخير إلى gTTS
     try:
         ok = await asyncio.to_thread(synth_gtts_clean, text, out_mp3, gender, age_group)
         if ok:
@@ -390,9 +392,10 @@ async def generate_movie(payload: StoryboardPayload):
                     "ffmpeg", "-y", *src, "-i", str(mp3),
                     "-vf", ",".join(vf) if vf else "null",
                     "-t", f"{seg_dur:.2f}",
+                    "-r", str(fps),
                     "-map", "0:v:0", "-map", "1:a:0",
                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-b:a", "128k",
+                    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
                     "-shortest", str(seg_mp4)
                 ], check=True)
                 sub_clips.append(seg_mp4)
@@ -403,7 +406,8 @@ async def generate_movie(payload: StoryboardPayload):
             subprocess.run([
                 "ffmpeg", "-y", "-f", "concat", "-safe", "0",
                 "-i", str(seg_lst),
-                "-c:v", "copy", "-c:a", "copy",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
                 str(clip)
             ], check=True)
             clips.append(clip)
@@ -426,9 +430,10 @@ async def generate_movie(payload: StoryboardPayload):
                 "ffmpeg", "-y", *src, *audio_src,
                 "-vf", ",".join(vf) if vf else "null",
                 "-t", f"{dur:.2f}",
+                "-r", str(fps),
                 "-map", "0:v:0", "-map", "1:a:0",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
                 "-shortest", str(clip)
             ], check=True)
             clips.append(clip)
