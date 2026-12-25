@@ -268,11 +268,12 @@ AUDIO RULES: characters remain silent.
       const map = buildAutoMap(scenes);
       document.getElementById("scenesList").innerHTML = scenes.map((s, i) => {
         const sp = extractSpeakers(s.prompt);
-        const chips = sp.map(k => `<span class="chip">${escapeHtml(k)} → ${map[k]}</span>`).join("");
+        const chips = sp.map(k => `<span class="chip">${escapeHtml(k)} → ${map[k] || "auto"}</span>`).join("");
         return `<div class="scene">
           ${s.image_data ? `<img src="${s.image_data}" alt="scene" />` : `<div class="placeholder">🎞️</div>`}
           <div class="meta"><strong>مشهد #${s.id}</strong> • <span class="muted">${s.duration_sec} ثانية</span>
-          <div style="margin-top:4px;">${escapeHtml(s.prompt || "بدون برومبت")}</div>${chips}</div>
+          <div style="margin-top:4px;">${escapeHtml(s.prompt || "بدون برومبت")}</div>
+          <div style="margin-top:6px;">${chips || '<span class="muted">بدون [VO]</span>'}</div></div>
           <button class="danger" onclick="removeScene(${i})">حذف</button>
         </div>`;
       }).join("");
