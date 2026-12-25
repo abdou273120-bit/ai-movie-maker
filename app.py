@@ -1,34 +1,44 @@
-import asyncio
 import base64
-import hashlib
+import io
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 import edge_tts
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from gtts import gTTS
+from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel
 
-app = FastAPI(title="AI Movie Maker API")
+try:
+    from gradio_client import Client, handle_file
+except Exception:
+    Client = None
+    handle_file = None
 
+APP_DIR = Path(__file__).resolve().parent
+WORK_DIR = Path(os.environ.get("WORK_DIR", "/tmp/movie_jobs"))
+WORK_DIR.mkdir(parents=True, exist_ok=True)
+
+HF_VIDEO_SPACE = os.environ.get("HF_VIDEO_SPACE", "").strip()
+HF_IMAGE_SPACE = os.environ.get("HF_IMAGE_SPACE", "").strip()
+HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+
+app = FastAPI(title="AI Movie Maker API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-JOBS_DIR = Path(tempfile.gettempdir()) / "movie_jobs"
-JOBS_DIR.mkdir(parents=True, exist_ok=True)
-
-HF_VIDEO_SPACE = (os.getenv("HF_VIDEO_SPACE") or "").strip()
-HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
 
 ADULT_MALE_VOICES = [
     "ar-SA-HamedNeural",
@@ -38,608 +48,464 @@ ADULT_MALE_VOICES = [
     "ar-TN-HediNeural",
     "ar-LB-RamiNeural",
 ]
-
 ADULT_FEMALE_VOICES = [
     "ar-EG-SalmaNeural",
     "ar-SY-AmanyNeural",
     "ar-JO-SanaNeural",
     "ar-QA-AmalNeural",
 ]
-
+FEMALE_KEYWORDS = {
+    "أم", "ام", "جدة", "بنت", "ابنة", "زوجة",
+    "امرأة", "فتاة", "راوية", "طفلة", "صغيرة",
+    "ليلى", "مريم", "فاطمة", "سارة", "عائشة", "خديجة", "زينب",
+}
+MALE_KEYWORDS = {
+    "أب", "اب", "أبو", "ابو", "شيخ", "راوي",
+    "جد", "رجل", "ولد", "غلام", "ملك", "بطل", "ابن",
+}
 IGNORED_TAGS = {
     "scene", "animation", "background", "camera", "lighting",
     "audio", "style", "shot", "duration", "fps", "resolution",
     "narrator voice-over", "audio rules",
 }
-
 SKIP_PREFIXES = (
-    "audio rules",
-    "narrator voice-over",
-    "lip movement",
-    "lip synchronization",
-    "no character dialogue",
-    "scene:",
-    "camera",
-    "lighting",
-    "background",
-    "animation",
-    "style",
+    "audio rules", "narrator voice-over", "lip movement",
+    "lip synchronization", "no character dialogue", "scene:",
+    "camera", "lighting", "background", "animation", "style",
 )
 
-FEMALE_KEYWORDS = (
-    "أم", "ام", "جدة", "بنت", "ابنة", "زوجة",
-    "امرأة", "فتاة", "راوية", "طفلة", "صغيرة",
-    "ليلى", "مريم", "فاطمة", "سارة", "عائشة", "خديجة", "زينب",
-)
 
-MALE_KEYWORDS = (
-    "أب", "اب", "أبو", "ابو", "شيخ", "راوي",
-    "جد", "رجل", "ولد", "غلام", "ملك", "بطل", "ابن",
-)
-
-CHILD_HINTS = ("طفل", "طفلة", "ولد", "بنت", "ابنة", "ابن", "صغير", "صغيرة", "غلام")
-ELDER_HINTS = ("شيخ", "عجوز", "جد", "جدة", "كبير في السن", "مسن", "مسنة", "هرم")
-
-
-class SceneItem(BaseModel):
-    id: int = 1
+class SceneIn(BaseModel):
+    id: Optional[int] = None
     prompt: str = ""
-    duration_sec: int = 8
-    image_name: str | None = None
-    image_data: str | None = None
+    duration_sec: float = 8.0
+    image_name: Optional[str] = None
+    image_data: Optional[str] = None
 
 
-class StoryboardPayload(BaseModel):
-    title: str = "Untitled Movie"
+class GenerateReq(BaseModel):
+    title: str = "Untitled"
     fps: int = 15
     resolution: str = "1280x720"
-    voice_map: dict[str, str] = {}
-    scenes: list[SceneItem]
+    voice_map: Dict[str, str] = {}
+    scenes: List[SceneIn]
 
 
-class MergePayload(BaseModel):
-    title: str = "Untitled Movie"
-    job_ids: list[str]
+class MergeReq(BaseModel):
+    title: str = "Untitled"
+    job_ids: List[str]
 
 
-def split_chunks(text: str, max_len: int = 180) -> list[str]:
-    text = re.sub(r"\s+", " ", (text or "")).strip()
-    if not text:
-        return []
-    parts = re.split(r"(?<=[.!?؟،؛\n])\s+", text)
-    chunks, cur = [], ""
-    for p in parts:
-        p = p.strip()
-        if not p:
-            continue
-        if len(cur) + len(p) + 1 <= max_len:
-            cur = f"{cur} {p}".strip()
-        else:
-            if cur:
-                chunks.append(cur)
-            cur = p[:max_len]
-    if cur:
-        chunks.append(cur)
-    return chunks
+def infer_gender(speaker: str) -> str:
+    clean = re.sub(r"[^\u0600-\u06FF\s]", " ", (speaker or "").strip().lower())
+    tokens: List[str] = []
+    for tok in clean.split():
+        tokens.append(tok)
+        if tok.startswith("ال") and len(tok) > 3:
+            tokens.append(tok[2:])
+    if any(t in FEMALE_KEYWORDS for t in tokens):
+        return "female"
+    if any(t in MALE_KEYWORDS for t in tokens):
+        return "male"
+    return "male"
 
 
-def extract_voiced_lines(prompt: str) -> list[tuple[str, str]]:
+def infer_pitch_hz(speaker: str) -> str:
+    low = (speaker or "").strip().lower()
+    if any(k in low for k in ("ولد", "طفل", "صغير", "غلام", "ابن", "بنت", "طفلة")):
+        return "+18%"
+    if infer_gender(speaker) == "female":
+        return "+4%"
+    return "+0%"
+
+
+def parse_vo_lines(prompt: str) -> List[Dict[str, str]]:
     raw_lines = [ln.strip() for ln in (prompt or "").splitlines() if ln.strip()]
-    has_vo = any(
-        re.match(r"^\s*\[(?:vo|voice|tts|dialog|dialogue)\]", ln.lstrip("•-*# "), re.I)
-        for ln in raw_lines
-    )
+    cleaned = [re.sub(r"^[•\-*# ]+", "", ln).strip() for ln in raw_lines]
+    has_vo = any(re.match(r"^\[(?:vo|voice|tts|dialog|dialogue)\]", ln, re.I) for ln in cleaned)
+    items: List[Dict[str, str]] = []
 
-    lines = []
-    for raw in raw_lines:
-        line = raw.lstrip("•-*# ").strip()
-        low = line.lower()
+    for ln in cleaned:
+        low = ln.lower()
         if any(low.startswith(p) for p in SKIP_PREFIXES):
             continue
 
-        m_tag = re.match(
-            r"^\[(?:vo|voice|tts|dialog|dialogue)\]\s*([^:\n]{1,35})\s*:\s*(.+)$",
-            line,
-            re.I,
-        )
+        m_tag = re.match(r"^\[(?:vo|voice|tts|dialog|dialogue)\]\s*([^:\n]{1,35})\s*:\s*(.+)$", ln, re.I)
         if m_tag:
             speaker = m_tag.group(1).strip()
-            text = m_tag.group(2).strip().strip('"').strip("“”")
-            for ch in split_chunks(text):
-                lines.append((speaker, ch))
+            text = m_tag.group(2).strip().strip('"“”')
+            if text:
+                items.append({"speaker": speaker, "text": text})
             continue
 
         if has_vo:
             continue
 
-        m_ar = re.match(r"^([^:\n]{1,35})\s*:\s*(.+)$", line)
+        m_ar = re.match(r"^([^:\n]{1,35})\s*:\s*(.+)$", ln)
         if m_ar:
             speaker = m_ar.group(1).strip()
-            text = m_ar.group(2).strip().strip('"').strip("“”")
+            text = m_ar.group(2).strip().strip('"“”')
             if speaker.lower() not in IGNORED_TAGS and re.search(r"[\u0600-\u06FF]", text):
-                for ch in split_chunks(text):
-                    lines.append((speaker, ch))
+                items.append({"speaker": speaker, "text": text})
             continue
 
-        if re.match(r'^["“].+["”]$', line) and re.search(r"[\u0600-\u06FF]", line):
-            clean = line.strip('"').strip("“”").strip()
-            for ch in split_chunks(clean):
-                lines.append(("الراوي", ch))
+        if re.match(r'^["“].+["”]$', ln) and re.search(r"[\u0600-\u06FF]", ln):
+            items.append({"speaker": "الراوي", "text": ln.strip('"“”')})
 
-    return lines
+    return items
 
 
-def normalize_speaker_tokens(speaker: str) -> list[str]:
-    s = (speaker or "").strip().lower()
-    s = re.sub(r"[^\u0600-\u06FF\s]", " ", s)
-    tokens = []
-    for tok in s.split():
-        tokens.append(tok)
-        if tok.startswith("ال") and len(tok) > 3:
-            tokens.append(tok[2:])
-    return tokens
+def extract_visual_prompt(prompt: str) -> str:
+    lines = []
+    for ln in (prompt or "").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if re.match(r"^\[?(?:vo|voice|tts|dialog|dialogue)\]?", s, re.I):
+            continue
+        if s.lower().startswith("audio rules"):
+            continue
+        lines.append(s)
+    return " ".join(lines).strip() or "Cinematic film scene, warm lighting, high detail"
 
 
-def infer_gender(speaker: str) -> str:
-    tokens = normalize_speaker_tokens(speaker)
-    if any(t in FEMALE_KEYWORDS for t in tokens):
-        return "female"
-    if any(t in MALE_KEYWORDS for t in tokens):
-        return "male"
-    s = (speaker or "").strip().lower()
-    if any(k in s for k in ("أم", "ام", "زوجة", "بنت", "ابنة", "جدة")):
-        return "female"
-    return "male"
-
-
-def infer_age_group(speaker: str) -> str:
-    tokens = normalize_speaker_tokens(speaker)
-    if any(t in ELDER_HINTS for t in tokens):
-        return "elder"
-    if any(t in CHILD_HINTS for t in tokens):
-        return "child"
-    return "adult"
-
-
-def voice_rate(gender: str, age_group: str) -> str:
-    if age_group == "child":
-        return "+6%"
-    if age_group == "elder":
-        return "-10%"
-    if gender == "female":
-        return "-2%"
-    return "-3%"
-
-
-def voice_pitch(gender: str, age_group: str) -> str:
-    if age_group == "child":
-        return "+18Hz"
-    if age_group == "elder":
-        return "-12Hz"
-    return "+0Hz"
-
-
-def is_voice_compatible_with_gender(voice: str, gender: str) -> bool:
-    v = (voice or "").lower()
-    if gender == "female":
-        return any(f.lower() == v for f in ADULT_FEMALE_VOICES)
-    return any(m.lower() == v for m in ADULT_MALE_VOICES)
-
-
-def auto_voice_for_speaker(speaker: str, used_voices: set[str]) -> str:
-    gender = infer_gender(speaker)
-    pool = ADULT_FEMALE_VOICES if gender == "female" else ADULT_MALE_VOICES
-    h = int(hashlib.md5(speaker.encode("utf-8")).hexdigest(), 16)
-    start = h % len(pool)
-
+def pick_voice(speaker: str, voice_map: Dict[str, str], used: set) -> str:
+    if speaker in voice_map and voice_map[speaker]:
+        return voice_map[speaker]
+    pool = ADULT_FEMALE_VOICES if infer_gender(speaker) == "female" else ADULT_MALE_VOICES
+    idx = sum(ord(c) for c in speaker) % len(pool)
     for i in range(len(pool)):
-        v = pool[(start + i) % len(pool)]
-        if v not in used_voices:
-            used_voices.add(v)
+        v = pool[(idx + i) % len(pool)]
+        if v not in used:
+            used.add(v)
             return v
-
-    v = pool[start]
-    used_voices.add(v)
-    return v
+    return pool[idx]
 
 
-def get_duration(path: Path) -> float:
-    out = subprocess.check_output([
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", str(path)
-    ], text=True).strip()
-    return max(0.4, float(out))
-
-
-def has_audio_stream(path: Path) -> bool:
+def save_base64_image(image_data: Optional[str], out_path: Path) -> bool:
+    if not image_data:
+        return False
+    raw = image_data.strip()
+    if "," in raw and raw.startswith("data:"):
+        raw = raw.split(",", 1)[1]
     try:
-        out = subprocess.check_output([
-            "ffprobe", "-v", "error", "-select_streams", "a",
-            "-show_entries", "stream=codec_type",
-            "-of", "csv=p=0", str(path)
-        ], text=True).strip()
-        return "audio" in out
+        data = base64.b64decode(raw, validate=False)
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+        img.save(out_path, format="JPEG", quality=90)
+        return out_path.exists() and out_path.stat().st_size > 0
     except Exception:
         return False
 
 
-def escape_drawtext(text: str) -> str:
-    text = text.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def synth_gtts_clean(text: str, out_mp3: Path, gender: str, age_group: str) -> bool:
-    raw_mp3 = out_mp3.with_suffix(".raw.mp3")
-    gTTS(text=text, lang="ar").save(str(raw_mp3))
-    if not raw_mp3.exists() or raw_mp3.stat().st_size <= 200:
+def try_hf_image_from_prompt(prompt: str, out_path: Path, errors: List[str]) -> bool:
+    if not HF_IMAGE_SPACE or Client is None or handle_file is None:
         return False
-
-    if gender == "male" and age_group == "elder":
-        af = "asetrate=44100*0.85,aresample=44100,atempo=1.176"
-    elif gender == "male":
-        af = "asetrate=44100*0.88,aresample=44100,atempo=1.136"
-    else:
-        raw_mp3.replace(out_mp3)
-        return out_mp3.exists() and out_mp3.stat().st_size > 200
-
-    subprocess.run([
-        "ffmpeg", "-y", "-i", str(raw_mp3),
-        "-af", af,
-        "-c:a", "libmp3lame", "-q:a", "4", str(out_mp3)
-    ], check=True)
-    raw_mp3.unlink(missing_ok=True)
-    return out_mp3.exists() and out_mp3.stat().st_size > 200
-
-
-async def synth_line(
-    text: str,
-    speaker: str,
-    voice: str,
-    used_voices: set[str],
-    out_mp3: Path,
-    stats: dict,
-) -> tuple[bool, str]:
-    gender = infer_gender(speaker)
-    age_group = infer_age_group(speaker)
-    rate = voice_rate(gender, age_group)
-    pitch = voice_pitch(gender, age_group)
-    pool = ADULT_FEMALE_VOICES if gender == "female" else ADULT_MALE_VOICES
-    candidates = [voice] + [v for v in pool if v != voice]
-
-    for cand in candidates[:3]:
-        for attempt_args in (
-            {"rate": rate, "pitch": pitch},
-            {"rate": rate},
-            {},
-        ):
-            try:
-                comm = edge_tts.Communicate(text=text, voice=cand, **attempt_args)
-                await asyncio.wait_for(comm.save(str(out_mp3)), timeout=20)
-                if out_mp3.exists() and out_mp3.stat().st_size > 200:
-                    used_voices.add(cand)
-                    stats["edge"] += 1
-                    return True, cand
-            except Exception as e:
-                if len(stats["errors"]) < 5:
-                    stats["errors"].append(f"edge:{cand} -> {type(e).__name__}")
-                await asyncio.sleep(0.4)
-
     try:
-        ok = await asyncio.to_thread(synth_gtts_clean, text, out_mp3, gender, age_group)
-        if ok:
-            stats["gtts"] += 1
-            return True, f"gtts:{gender}"
+        kwargs: Dict[str, Any] = {}
+        if HF_TOKEN:
+            kwargs["token"] = HF_TOKEN
+        client = Client(HF_IMAGE_SPACE, **kwargs)
+        res = client.predict(extract_visual_prompt(prompt))
+        cand = res[0] if isinstance(res, (list, tuple)) and res else res
+        if isinstance(cand, dict):
+            cand = cand.get("path") or cand.get("url")
+        if cand and Path(str(cand)).exists():
+            shutil.copyfile(str(cand), out_path)
+            return out_path.exists() and out_path.stat().st_size > 0
     except Exception as e:
-        if len(stats["errors"]) < 5:
-            stats["errors"].append(f"gtts -> {type(e).__name__}")
-
-    return False, voice
+        errors.append(f"hf_image:{type(e).__name__}:{str(e)[:120]}")
+    return False
 
 
-def _try_hf_space_video(img_path: Path, prompt: str, out_mp4: Path) -> bool:
-    if not HF_VIDEO_SPACE or not img_path or not img_path.exists():
-        return False
-    try:
-        from gradio_client import Client, handle_file  # type: ignore
-    except Exception:
-        return False
-
-    try:
-        client = Client(HF_VIDEO_SPACE, token=HF_TOKEN)
-        result = client.predict(handle_file(str(img_path)), prompt)
-        src_file = None
-        if isinstance(result, str) and Path(result).exists():
-            src_file = Path(result)
-        elif isinstance(result, (list, tuple)):
-            for item in result:
-                if isinstance(item, str) and Path(item).exists():
-                    src_file = Path(item)
-                    break
-        if not src_file:
-            return False
-        subprocess.run([
-            "ffmpeg", "-y", "-i", str(src_file),
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-            "-an", str(out_mp4)
-        ], check=True)
-        return out_mp4.exists() and out_mp4.stat().st_size > 1000
-    except Exception:
-        return False
+def make_fallback_image(prompt: str, size: tuple, out_path: Path) -> None:
+    w, h = size
+    img = Image.new("RGB", (w, h), (11, 19, 32))
+    draw = ImageDraw.Draw(img)
+    txt = extract_visual_prompt(prompt)[:90]
+    draw.text((40, h // 2 - 15), txt, fill=(148, 163, 184))
+    img.save(out_path, format="JPEG", quality=88)
 
 
-async def animate_scene_clip(
-    img_path: Path | None,
-    prompt: str,
-    seg_i: int,
-    dur: float,
-    fps: int,
-    width: int,
-    height: int,
-    out_raw_video: Path,
-    stats: dict,
-) -> None:
-    if img_path and HF_VIDEO_SPACE:
-        ok = await asyncio.to_thread(_try_hf_space_video, img_path, prompt, out_raw_video)
-        if ok:
-            stats["hf_video"] += 1
-            return
-
-    frames = max(1, int(round(dur * fps)))
-    n = max(1, frames)
-    mode = seg_i % 3
-    vf = []
-
-    if img_path:
-        src = ["-loop", "1", "-i", str(img_path)]
-        if mode == 1:
-            z_expr = f"1.0+0.14*(on/{n})"
-            x_expr = "iw/2-(iw/zoom/2)"
-            y_expr = "ih/2-(ih/zoom/2)"
-        elif mode == 2:
-            z_expr = "1.14"
-            x_expr = f"(iw-iw/zoom)*({n}-on)/{n}"
-            y_expr = "ih/2-(ih/zoom/2)"
-        else:
-            z_expr = f"1.14-0.12*(on/{n})"
-            x_expr = f"(iw-iw/zoom)*(on/{n})"
-            y_expr = "ih/2-(ih/zoom/2)"
-
-        vf.append(
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
-            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={frames}:s={width}x{height}:fps={fps},"
-            f"vignette=PI/6"
-        )
-    else:
-        src = ["-f", "lavfi", "-i", f"color=c=0x0b1320:s={width}x{height}:r={fps}:d={dur}"]
-
-    subprocess.run([
-        "ffmpeg", "-y", *src,
-        "-vf", ",".join(vf) if vf else "null",
-        "-t", f"{dur:.2f}",
-        "-r", str(fps),
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-        "-an", str(out_raw_video)
-    ], check=True)
-    stats["ffmpeg_motion"] += 1
-
-
-def find_font() -> str | None:
-    for p in [
+def find_arabic_font() -> Optional[str]:
+    candidates = [
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]:
+    ]
+    for p in candidates:
         if Path(p).exists():
             return p
     return None
 
 
-def parse_resolution(res_str: str) -> tuple[int, int]:
-    m = re.match(r"^(\d{3,4})x(\d{3,4})$", (res_str or "").strip())
-    if not m:
-        return (1280, 720)
-    return (min(1280, max(480, int(m.group(1)))), min(720, max(360, int(m.group(2)))))
+def reshape_ar(text: str) -> str:
+    try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+        return get_display(arabic_reshaper.reshape(text))
+    except Exception:
+        return text
+
+
+def render_subtitle_png(speaker: str, text: str, width: int, out_png: Path) -> None:
+    img = Image.new("RGBA", (width, 150), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font_path = find_arabic_font()
+    font = ImageFont.truetype(font_path, 34) if font_path else ImageFont.load_default()
+
+    label = reshape_ar(f"{speaker}: {text}")
+    bbox = draw.textbbox((0, 0), label, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    pad_x, pad_y = 28, 14
+    box_w = min(width - 40, tw + pad_x * 2)
+    box_h = th + pad_y * 2
+    x0 = (width - box_w) // 2
+    y0 = 150 - box_h - 16
+
+    draw.rounded_rectangle([x0, y0, x0 + box_w, y0 + box_h], radius=14, fill=(6, 12, 22, 210))
+    tx = x0 + (box_w - tw) // 2
+    ty = y0 + (box_h - th) // 2
+    draw.text((tx, ty), label, font=font, fill=(248, 250, 252, 255))
+    img.save(out_png)
+
+
+async def synth_tts(text: str, voice: str, pitch: str, out_mp3: Path, stats: Dict[str, Any]) -> bool:
+    try:
+        comm = edge_tts.Communicate(text=text, voice=voice, pitch=pitch)
+        await comm.save(str(out_mp3))
+        if out_mp3.exists() and out_mp3.stat().st_size > 0:
+            stats["edge"] += 1
+            return True
+    except Exception as e:
+        stats["errors"].append(f"edge:{type(e).__name__}:{str(e)[:100]}")
+
+    try:
+        tts = gTTS(text=text, lang="ar")
+        tts.save(str(out_mp3))
+        if out_mp3.exists() and out_mp3.stat().st_size > 0:
+            stats["gtts"] += 1
+            return True
+    except Exception as e:
+        stats["errors"].append(f"gtts:{type(e).__name__}:{str(e)[:100]}")
+
+    stats["fail"] += 1
+    return False
+
+
+def probe_duration(media_path: Path) -> float:
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(media_path),
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return max(0.5, float(out))
+    except Exception:
+        return 3.0
+
+
+def run_cmd(cmd: List[str]) -> None:
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr[-300:])
+
+
+def try_hf_video(img_path: Path, prompt: str, out_mp4: Path, stats: Dict[str, Any]) -> bool:
+    if not HF_VIDEO_SPACE or Client is None or handle_file is None:
+        return False
+    try:
+        kwargs: Dict[str, Any] = {}
+        if HF_TOKEN:
+            kwargs["token"] = HF_TOKEN
+        client = Client(HF_VIDEO_SPACE, **kwargs)
+        res = client.predict(handle_file(str(img_path)), extract_visual_prompt(prompt))
+        cand = res[0] if isinstance(res, (list, tuple)) and res else res
+        if isinstance(cand, dict):
+            cand = cand.get("video") or cand.get("path") or cand.get("url")
+        if cand and Path(str(cand)).exists():
+            shutil.copyfile(str(cand), out_mp4)
+            stats["hf_video"] += 1
+            return True
+        stats["errors"].append(f"hf_video:unexpected_output:{str(cand)[:80]}")
+    except Exception as e:
+        stats["errors"].append(f"hf_video:{type(e).__name__}:{str(e)[:130]}")
+    return False
+
+
+def make_motion_clip(img_path: Path, duration: float, fps: int, size: tuple, motion_mode: str, out_mp4: Path, stats: Dict[str, Any]) -> None:
+    w, h = size
+    frames = max(1, int(round(duration * fps)))
+    if motion_mode == "sky_pan":
+        vf = (
+            f"scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h},"
+            f"zoompan=z='1.12-0.08*on/{frames}':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{frames})':d={frames}:s={w}x{h}:fps={fps},"
+            f"eq=brightness=0.04:saturation=1.1,format=yuv420p"
+        )
+    else:
+        vf = (
+            f"scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h},"
+            f"zoompan=z='min(zoom+0.0012,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps={fps},"
+            f"format=yuv420p"
+        )
+    run_cmd([
+        "ffmpeg", "-y", "-loop", "1", "-i", str(img_path),
+        "-vf", vf, "-t", f"{duration:.2f}", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_mp4),
+    ])
+    stats["ffmpeg_motion"] += 1
 
 
 @app.get("/health")
-def health():
-    return {
-        "status": "ok",
-        "video_provider": "hf_space" if HF_VIDEO_SPACE else "ffmpeg_motion",
-    }
+def health() -> Dict[str, str]:
+    provider = "hf_space" if HF_VIDEO_SPACE else "ffmpeg_motion"
+    return {"status": "ok", "video_provider": provider}
 
 
 @app.post("/generate")
-async def generate_movie(payload: StoryboardPayload):
-    if not payload.scenes:
-        raise HTTPException(status_code=400, detail="لا توجد مشاهد.")
+async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
+    if not req.scenes:
+        raise HTTPException(status_code=400, detail="No scenes provided.")
 
-    job_id = uuid.uuid4().hex[:10]
-    work = JOBS_DIR / job_id
-    work.mkdir(parents=True, exist_ok=True)
+    try:
+        w, h = [int(x) for x in req.resolution.lower().split("x", 1)]
+    except Exception:
+        w, h = 1280, 720
+    fps = max(10, min(30, int(req.fps or 15)))
 
-    used_voices: set[str] = set()
-    speaker_voices: dict[str, str] = {}
-    stats = {
-        "ok": 0, "fail": 0, "edge": 0, "gtts": 0,
-        "hf_video": 0, "ffmpeg_motion": 0, "errors": [],
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = WORK_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    stats: Dict[str, Any] = {
+        "edge": 0,
+        "gtts": 0,
+        "fail": 0,
+        "hf_video": 0,
+        "ffmpeg_motion": 0,
+        "hf_image": 0,
+        "errors": [],
     }
+    used_voices = set()
+    clip_paths: List[Path] = []
 
-    font_path = find_font()
-    fps = max(12, min(20, int(payload.fps or 15)))
-    width, height = parse_resolution(payload.resolution)
-    clips = []
+    for idx, sc in enumerate(req.scenes):
+        img_path = job_dir / f"scene_{idx}.jpg"
+        has_img = save_base64_image(sc.image_data, img_path)
+        if not has_img:
+            has_img = try_hf_image_from_prompt(sc.prompt, img_path, stats["errors"])
+            if has_img:
+                stats["hf_image"] += 1
+        if not has_img:
+            make_fallback_image(sc.prompt, (w, h), img_path)
 
-    for idx, s in enumerate(payload.scenes, start=1):
-        lines = extract_voiced_lines(s.prompt)
-        voiced_segments = []
-
-        for l_idx, (speaker, text) in enumerate(lines, start=1):
-            gender = infer_gender(speaker)
-            mapped = (payload.voice_map or {}).get(speaker)
-            if speaker not in speaker_voices:
-                if mapped and is_voice_compatible_with_gender(mapped, gender):
-                    speaker_voices[speaker] = mapped
-                    used_voices.add(mapped)
-                else:
-                    speaker_voices[speaker] = auto_voice_for_speaker(speaker, used_voices)
-            voice = speaker_voices[speaker]
-
-            mp3 = work / f"s{idx:02d}_l{l_idx:02d}.mp3"
-            ok, actual_voice = await synth_line(text, speaker, voice, used_voices, mp3, stats)
-            if ok:
-                speaker_voices[speaker] = actual_voice
-                voiced_segments.append((speaker, text, mp3))
-                stats["ok"] += 1
-            else:
-                stats["fail"] += 1
-
-        img_path = None
-        if s.image_data and "," in s.image_data:
-            header, b64 = s.image_data.split(",", 1)
-            ext = ".png" if "png" in header else ".jpg"
-            img_path = work / f"img_{idx:02d}{ext}"
-            img_path.write_bytes(base64.b64decode(b64))
-
-        sub_clips = []
-        if voiced_segments:
-            for seg_i, (speaker, text, mp3) in enumerate(voiced_segments, start=1):
-                seg_dur = get_duration(mp3) + 0.15
-                raw_vid = work / f"s{idx:02d}_raw{seg_i:02d}.mp4"
-                await animate_scene_clip(
-                    img_path=img_path,
-                    prompt=s.prompt,
-                    seg_i=seg_i,
-                    dur=seg_dur,
-                    fps=fps,
-                    width=width,
-                    height=height,
-                    out_raw_video=raw_vid,
-                    stats=stats,
-                )
-
-                vf = [
-                    f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
-                ]
-                if font_path:
-                    safe = escape_drawtext(f"{speaker}: {text}"[:140])
-                    vf.append(
-                        f"drawbox=x=0:y=ih-110:w=iw:h=110:color=black@0.55:t=fill,"
-                        f"drawtext=fontfile='{font_path}':text='{safe}':fontcolor=white:fontsize=28:x=(w-text_w)/2:y=h-70"
-                    )
-
-                seg_mp4 = work / f"s{idx:02d}_seg{seg_i:02d}.mp4"
-                subprocess.run([
-                    "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(raw_vid), "-i", str(mp3),
-                    "-vf", ",".join(vf),
-                    "-t", f"{seg_dur:.2f}",
-                    "-r", str(fps),
-                    "-map", "0:v:0", "-map", "1:a:0",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-                    "-shortest", str(seg_mp4)
-                ], check=True)
-                sub_clips.append(seg_mp4)
-
-            seg_lst = work / f"s{idx:02d}_segs.txt"
-            seg_lst.write_text("\n".join(f"file '{p.resolve()}'" for p in sub_clips), encoding="utf-8")
-            clip = work / f"clip_{idx:02d}.mp4"
-            subprocess.run([
-                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-                "-i", str(seg_lst),
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-                str(clip)
-            ], check=True)
-            clips.append(clip)
-        else:
-            dur = float(max(1, int(s.duration_sec or 8)))
-            raw_vid = work / f"s{idx:02d}_raw00.mp4"
-            await animate_scene_clip(
-                img_path=img_path,
-                prompt=s.prompt,
-                seg_i=0,
-                dur=dur,
-                fps=fps,
-                width=width,
-                height=height,
-                out_raw_video=raw_vid,
-                stats=stats,
-            )
-            clip = work / f"clip_{idx:02d}.mp4"
-            subprocess.run([
-                "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(raw_vid),
+        vo_lines = parse_vo_lines(sc.prompt)
+        if not vo_lines:
+            dur = max(1.0, float(sc.duration_sec or 6.0))
+            base_mp4 = job_dir / f"base_{idx}.mp4"
+            if not try_hf_video(img_path, sc.prompt, base_mp4, stats):
+                make_motion_clip(img_path, dur, fps, (w, h), "default", base_mp4, stats)
+            final_seg = job_dir / f"seg_{idx}_0.mp4"
+            run_cmd([
+                "ffmpeg", "-y", "-i", str(base_mp4),
                 "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                "-t", f"{dur:.2f}", "-c:v", "copy", "-c:a", "aac", "-shortest", str(final_seg),
+            ])
+            clip_paths.append(final_seg)
+            continue
+
+        for l_idx, item in enumerate(vo_lines):
+            speaker = item["speaker"]
+            text = item["text"]
+            voice = pick_voice(speaker, req.voice_map, used_voices)
+            pitch = infer_pitch_hz(speaker)
+            mp3_path = job_dir / f"vo_{idx}_{l_idx}.mp3"
+            ok_tts = await synth_tts(text, voice, pitch, mp3_path, stats)
+            if not ok_tts:
+                dur = 3.0
+                wav_path = job_dir / f"sil_{idx}_{l_idx}.wav"
+                run_cmd(["ffmpeg", "-y", "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo", "-t", f"{dur:.2f}", str(wav_path)])
+                audio_src = wav_path
+            else:
+                dur = probe_duration(mp3_path) + 0.25
+                audio_src = mp3_path
+
+            motion_mode = "sky_pan" if re.search(r"سماء|نجوم|star|sky|look up", text + " " + sc.prompt, re.I) else "default"
+            seg_video = job_dir / f"motion_{idx}_{l_idx}.mp4"
+            if not try_hf_video(img_path, f"{sc.prompt}. {text}", seg_video, stats):
+                make_motion_clip(img_path, dur, fps, (w, h), motion_mode, seg_video, stats)
+
+            sub_png = job_dir / f"sub_{idx}_{l_idx}.png"
+            render_subtitle_png(speaker, text, w, sub_png)
+
+            out_seg = job_dir / f"seg_{idx}_{l_idx}.mp4"
+            run_cmd([
+                "ffmpeg", "-y",
+                "-i", str(seg_video),
+                "-i", str(sub_png),
+                "-i", str(audio_src),
+                "-filter_complex", "[0:v][1:v]overlay=0:H-h[v]",
+                "-map", "[v]", "-map", "2:a",
                 "-t", f"{dur:.2f}",
-                "-r", str(fps),
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-                "-shortest", str(clip)
-            ], check=True)
-            clips.append(clip)
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k",
+                "-shortest", str(out_seg),
+            ])
+            clip_paths.append(out_seg)
 
-    concat_txt = work / "concat.txt"
-    concat_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in clips), encoding="utf-8")
-    out_mp4 = work / "movie.mp4"
-
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-        "-i", str(concat_txt),
-        "-c:v", "copy", "-c:a", "copy",
-        str(out_mp4)
-    ], check=True)
+    final_mp4 = job_dir / "output.mp4"
+    if len(clip_paths) == 1:
+        shutil.copyfile(clip_paths[0], final_mp4)
+    else:
+        concat_txt = job_dir / "concat.txt"
+        concat_txt.write_text("\n".join(f"file '{p.as_posix()}'" for p in clip_paths), encoding="utf-8")
+        run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(final_mp4)])
 
     return {
         "job_id": job_id,
         "download_url": f"/download/{job_id}",
-        "has_audio_stream": has_audio_stream(out_mp4),
         "tts": stats,
-        "voice_map_used": speaker_voices,
+        "voice_map_used": req.voice_map,
     }
 
 
 @app.post("/merge")
-def merge_jobs(payload: MergePayload):
-    if not payload.job_ids:
-        raise HTTPException(status_code=400, detail="لا توجد مقاطع للدمج.")
-    inputs = []
-    for jid in payload.job_ids:
-        if not re.fullmatch(r"[a-f0-9]{10}", jid):
-            raise HTTPException(status_code=400, detail=f"معرف غير صالح: {jid}")
-        mp4 = JOBS_DIR / jid / "movie.mp4"
-        if not mp4.exists():
-            raise HTTPException(status_code=404, detail=f"المقطع غير موجود: {jid}")
-        inputs.append(mp4)
+def merge_jobs(req: MergeReq) -> Dict[str, Any]:
+    if not req.job_ids:
+        raise HTTPException(status_code=400, detail="No job_ids provided.")
+    inputs = [WORK_DIR / jid / "output.mp4" for jid in req.job_ids]
+    missing = [str(p) for p in inputs if not p.exists()]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Missing jobs: {missing}")
 
-    merged_id = uuid.uuid4().hex[:10]
-    work = JOBS_DIR / merged_id
-    work.mkdir(parents=True, exist_ok=True)
-    lst = work / "merge.txt"
-    lst.write_text("\n".join(f"file '{p.resolve()}'" for p in inputs), encoding="utf-8")
-    out_mp4 = work / "movie.mp4"
+    merge_id = f"merge_{uuid.uuid4().hex[:10]}"
+    out_dir = WORK_DIR / merge_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_mp4 = out_dir / "output.mp4"
 
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-        "-i", str(lst),
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k",
-        str(out_mp4)
-    ], check=True)
+    concat_txt = out_dir / "concat.txt"
+    concat_txt.write_text("\n".join(f"file '{p.as_posix()}'" for p in inputs), encoding="utf-8")
+    run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(out_mp4)])
 
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", str(out_mp4)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    has_audio = bool(probe.stdout.strip())
     return {
-        "job_id": merged_id,
-        "download_url": f"/download/{merged_id}",
-        "has_audio_stream": has_audio_stream(out_mp4),
+        "job_id": merge_id,
+        "download_url": f"/download/{merge_id}",
+        "has_audio_stream": has_audio,
     }
 
 
 @app.get("/download/{job_id}")
-def download_movie(job_id: str):
-    if not re.fullmatch(r"[a-f0-9]{10}", job_id):
-        raise HTTPException(status_code=400, detail="معرف غير صالح.")
-    mp4 = JOBS_DIR / job_id / "movie.mp4"
-    if not mp4.exists():
-        raise HTTPException(status_code=404, detail="الفيديو غير موجود.")
-    return FileResponse(path=str(mp4), media_type="video/mp4", filename="movie.mp4")
+def download_job(job_id: str) -> FileResponse:
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", job_id)
+    out_mp4 = WORK_DIR / safe_id / "output.mp4"
+    if not out_mp4.exists():
+        raise HTTPException(status_code=404, detail="Video not found.")
+    return FileResponse(path=str(out_mp4), media_type="video/mp4", filename=f"{safe_id}.mp4")
