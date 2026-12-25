@@ -6,42 +6,14 @@
   <title>صانع الأفلام - Auto Voices</title>
   <style>
     * { box-sizing: border-box; }
-    body {
-      font-family: system-ui, -apple-system, sans-serif;
-      background: #0b1320;
-      color: #f1f5f9;
-      margin: 0;
-      padding: 16px;
-    }
-    .box {
-      max-width: 780px;
-      margin: 0 auto;
-      background: #132035;
-      border: 1px solid #2b4162;
-      border-radius: 16px;
-      padding: 18px;
-    }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0b1320; color: #f1f5f9; margin: 0; padding: 16px; }
+    .box { max-width: 820px; margin: 0 auto; background: #132035; border: 1px solid #2b4162; border-radius: 16px; padding: 18px; }
     h1 { margin: 0 0 6px; font-size: 21px; color: #38bdf8; }
     .sub { color: #94a3b8; font-size: 13px; margin-bottom: 14px; }
-    .card {
-      background: #0b1320;
-      border: 1px solid #243652;
-      border-radius: 12px;
-      padding: 12px;
-      margin-bottom: 12px;
-    }
-    .card-title { font-size: 13px; font-weight: 700; color: #7dd3fc; margin-bottom: 8px; }
+    .card { background: #0b1320; border: 1px solid #243652; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     @media (max-width: 600px) { .grid-2 { grid-template-columns: 1fr; } }
-    input, textarea, button {
-      font-family: inherit;
-      border-radius: 10px;
-      border: 1px solid #334155;
-      padding: 10px;
-      background: #0b1320;
-      color: #fff;
-      width: 100%;
-    }
+    input, textarea, button { font-family: inherit; border-radius: 10px; border: 1px solid #334155; padding: 10px; background: #0b1320; color: #fff; width: 100%; }
     textarea { min-height: 110px; resize: vertical; }
     .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
     button { cursor: pointer; font-weight: 700; border: none; width: auto; padding: 10px 14px; }
@@ -51,72 +23,34 @@
     .launch { background: #f59e0b; color: #1a1103; }
     .danger { background: #ef4444; color: #fff; padding: 6px 10px; font-size: 12px; }
     .muted { color: #94a3b8; font-size: 12px; }
-    .scene {
-      background: #0b1320;
-      border: 1px solid #243652;
-      border-radius: 12px;
-      padding: 12px;
-      margin-top: 10px;
-      display: flex;
-      gap: 12px;
-      align-items: flex-start;
-    }
-    .scene img, .placeholder {
-      width: 92px;
-      height: 64px;
-      border-radius: 8px;
-      object-fit: cover;
-      background: #1e293b;
-      flex-shrink: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
+    .chip { display: inline-block; font-size: 11px; padding: 3px 8px; border-radius: 999px; background: #172a46; border: 1px solid #33537e; color: #bae6fd; margin: 2px; }
+    .scene { background: #0b1320; border: 1px solid #243652; border-radius: 12px; padding: 12px; margin-top: 10px; display: flex; gap: 12px; align-items: flex-start; }
+    .scene img, .placeholder { width: 92px; height: 64px; border-radius: 8px; object-fit: cover; background: #1e293b; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
     .meta { flex: 1; font-size: 13px; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-    .chip {
-      font-size: 11px;
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: #172a46;
-      border: 1px solid #33537e;
-      color: #bae6fd;
-    }
-    .status {
-      margin-top: 12px;
-      padding: 12px;
-      border-radius: 10px;
-      background: #09101b;
-      border: 1px solid #294163;
-      font-size: 13px;
-      line-height: 1.6;
-      white-space: pre-wrap;
-    }
+    .status { margin-top: 12px; padding: 12px; border-radius: 10px; background: #09101b; border: 1px solid #294163; font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
     a { color: #38bdf8; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h1>🎬 منشئ الأفلام التلقائي (Auto Voices)</h1>
-    <div class="sub">يستخرج الحوارات من البرومبت تلقائياً، يوزّع أصواتاً غير متكررة على الشخصيات، ويولّد الفيديو مباشرة.</div>
+    <h1>🎬 منشئ الأفلام التلقائي (توزيع أصوات تلقائي + تجزئة)</h1>
+    <div class="sub">يوزّع الأصوات تلقائياً بلا خلط بين الشخصيات، ويولّد المشاهد واحداً تلو الآخر لتفادي انقطاع السيرفر.</div>
 
     <div class="card">
-      <div class="card-title">📝 إضافة مشهد جديد</div>
       <div class="grid-2" style="margin-bottom:8px;">
-        <input id="movieTitle" placeholder="عنوان الفيلم" value="فيلم تجريبي" />
+        <input id="movieTitle" placeholder="عنوان الفيلم" value="فيلم كامل" />
         <input id="durationInput" type="number" min="1" max="60" value="8" placeholder="المدة بالثواني" />
       </div>
-      <textarea id="promptInput" placeholder="اكتب البرومبت والحوار معاً، مثلاً:
-Scene: Traditional Basra room at night.
+      <textarea id="promptInput" placeholder="مثال:
 الراوي: في ذلك البيت البسيط كانت العائلة تترقب.
 سيرين: هل سمعت صوت الرياح؟
-أبوها: نعم يا ابنتي، ابقي قريبة." oninput="previewVoices()"></textarea>
-      <div class="muted" id="voicePreview" style="margin:6px 0 8px;">الشخصيات المكتشفة: لا يوجد حوار بعد</div>
+أبوها: نعم يا ابنتي، ابقي قريبة." oninput="previewAutoVoices()"></textarea>
+      <div id="autoVoicesPreview" class="muted" style="margin:6px 0 8px;">الشخصيات: لا يوجد حوار بعد</div>
       <input id="imageInput" type="file" accept="image/*" style="margin-bottom:8px;" />
       <div class="btns">
         <button class="primary" onclick="addScene()">➕ إضافة مشهد</button>
         <button class="success" onclick="downloadJSON()">⬇️ تحميل storyboard.json</button>
-        <button class="launch" id="buildBtn" onclick="sendAndBuild()">🚀 إرسال وتوليد الفيلم تلقائياً</button>
+        <button class="launch" id="buildBtn" onclick="buildMovie()">🚀 توليد الفيلم تلقائياً</button>
       </div>
     </div>
 
@@ -128,114 +62,96 @@ Scene: Traditional Basra room at night.
     const API_BASE = "https://ai-movie-maker-l3bt.onrender.com";
     const scenes = [];
 
-    const VOICE_POOL = [
-      "ar-DZ-IsmaelNeural",
-      "ar-EG-SalmaNeural",
-      "ar-SA-HamedNeural",
-      "ar-SY-AmanyNeural",
-      "ar-EG-ShakirNeural",
-      "ar-JO-SanaNeural",
-      "ar-IQ-BasselNeural",
-      "ar-MA-JamalNeural",
-      "ar-TN-HediNeural",
-      "ar-LB-RamiNeural",
-      "ar-QA-AmalNeural"
+    const MALE_VOICES = [
+      "ar-DZ-IsmaelNeural", "ar-SA-HamedNeural", "ar-EG-ShakirNeural",
+      "ar-IQ-BasselNeural", "ar-MA-JamalNeural", "ar-TN-HediNeural", "ar-LB-RamiNeural"
     ];
-
+    const FEMALE_VOICES = [
+      "ar-EG-SalmaNeural", "ar-SY-AmanyNeural", "ar-JO-SanaNeural", "ar-QA-AmalNeural"
+    ];
     const IGNORED_TAGS = new Set([
       "scene", "animation", "background", "camera", "lighting",
       "audio", "style", "shot", "duration", "fps", "resolution"
     ]);
+    const FEMALE_HINTS = ["أم", "ام", "بنت", "ابنة", "سيرين", "ليلى", "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية"];
 
-    function extractSpeakers(promptText) {
-      const speakers = [];
-      const seen = new Set();
-      const lines = (promptText || "").split(/\r?\n/);
-
-      for (const raw of lines) {
-        const line = raw.trim();
-        if (!line) continue;
-        const m = line.match(/^([^:\n]{1,30})\s*:\s*(.+)$/);
+    function extractSpeakers(text) {
+      const out = [], seen = new Set();
+      for (const raw of (text || "").split(/\r?\n/)) {
+        const line = raw.trim().replace(/^[•\-*# ]+/, "");
+        const m = line.match(/^([^:\n]{1,35})\s*:\s*(.+)$/);
         if (!m) continue;
-        const speaker = m[1].trim();
-        const key = speaker.toLowerCase();
-        if (IGNORED_TAGS.has(key)) continue;
-        if (!seen.has(key)) {
-          seen.add(key);
-          speakers.push(speaker);
-        }
+        const sp = m[1].trim();
+        const k = sp.toLowerCase();
+        if (IGNORED_TAGS.has(k) || seen.has(k)) continue;
+        seen.add(k);
+        out.push(sp);
       }
-      return speakers;
+      return out;
     }
 
-    function buildAutoVoiceMap(allScenes) {
-      const map = {};
-      let poolIndex = 0;
-
-      for (const sc of allScenes) {
-        for (const sp of extractSpeakers(sc.prompt)) {
-          const lower = sp.toLowerCase();
-          if ((sp === "الراوي" || lower === "narrator") && !map[sp]) {
-            map[sp] = VOICE_POOL[0];
-          }
-        }
+    function hashNum(str) {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
       }
+      return h >>> 0;
+    }
 
+    function buildAutoMap(allScenes) {
+      const map = {}, used = new Set();
       for (const sc of allScenes) {
         for (const sp of extractSpeakers(sc.prompt)) {
           if (map[sp]) continue;
-          const used = new Set(Object.values(map));
-          let chosen = VOICE_POOL.find(v => !used.has(v));
-          if (!chosen) {
-            chosen = VOICE_POOL[poolIndex % VOICE_POOL.length];
-            poolIndex++;
+          const isFemale = FEMALE_HINTS.some(x => sp.toLowerCase().includes(x));
+          const pool = isFemale ? FEMALE_VOICES : MALE_VOICES;
+          const start = hashNum(sp) % pool.length;
+          let chosen = null;
+          for (let i = 0; i < pool.length; i++) {
+            const v = pool[(start + i) % pool.length];
+            if (!used.has(v)) { chosen = v; break; }
           }
+          if (!chosen) chosen = pool[start];
+          used.add(chosen);
           map[sp] = chosen;
         }
       }
       return map;
     }
 
-    function previewVoices() {
-      const text = document.getElementById("promptInput").value;
-      const speakers = extractSpeakers(text);
-      const el = document.getElementById("voicePreview");
-      if (!speakers.length) {
-        el.textContent = "الشخصيات المكتشفة: لا يوجد حوار بصيغة (اسم: نص) — سيُستخدم صوت الراوي الافتراضي.";
-        return;
-      }
-      const map = buildAutoVoiceMap([{ prompt: text }]);
-      el.innerHTML = "الشخصيات المكتشفة (توزيع تلقائي): " +
-        speakers.map(s => `<span class="chip">${escapeHtml(s)} → ${map[s]}</span>`).join(" ");
+    function escapeHtml(s) {
+      return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
     }
 
-    function escapeHtml(str) {
-      return String(str)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+    function previewAutoVoices() {
+      const txt = document.getElementById("promptInput").value;
+      const map = buildAutoMap([{ prompt: txt }]);
+      const keys = Object.keys(map);
+      const el = document.getElementById("autoVoicesPreview");
+      el.innerHTML = keys.length
+        ? "توزيع تلقائي: " + keys.map(k => `<span class="chip">${escapeHtml(k)} → ${map[k]}</span>`).join("")
+        : "الشخصيات: لا يوجد حوار بعد";
     }
 
-    function readCompressedImage(file, maxWidth = 1280, quality = 0.82) {
-      return new Promise((resolve) => {
+    function readCompressedImage(file, maxW = 960, q = 0.78) {
+      return new Promise(resolve => {
         if (!file) return resolve(null);
-        const reader = new FileReader();
-        reader.onload = () => {
+        const r = new FileReader();
+        r.onload = () => {
           const img = new Image();
           img.onload = () => {
-            const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-            const canvas = document.createElement("canvas");
-            canvas.width = Math.max(1, Math.round(img.width * scale));
-            canvas.height = Math.max(1, Math.round(img.height * scale));
-            const ctx = canvas.getContext("2d");
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            resolve(canvas.toDataURL("image/jpeg", quality));
+            const scale = img.width > maxW ? maxW / img.width : 1;
+            const c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(img.width * scale));
+            c.height = Math.max(1, Math.round(img.height * scale));
+            c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+            resolve(c.toDataURL("image/jpeg", q));
           };
-          img.onerror = () => resolve(reader.result);
-          img.src = reader.result;
+          img.onerror = () => resolve(r.result);
+          img.src = r.result;
         };
-        reader.readAsDataURL(file);
+        r.readAsDataURL(file);
       });
     }
 
@@ -243,140 +159,95 @@ Scene: Traditional Basra room at night.
       const prompt = document.getElementById("promptInput").value.trim();
       const durationSec = Math.max(1, Number(document.getElementById("durationInput").value || 8));
       const file = document.getElementById("imageInput").files[0];
-
-      if (!prompt && !file) {
-        setStatus("أدخل برومبت أو اختر صورة على الأقل.");
-        return;
-      }
-
+      if (!prompt && !file) return setStatus("أدخل برومبت أو اختر صورة.");
       const imageData = await readCompressedImage(file);
-      scenes.push({
-        id: scenes.length + 1,
-        prompt,
-        duration_sec: durationSec,
-        image_name: file ? file.name : null,
-        image_data: imageData
-      });
-
+      scenes.push({ id: scenes.length + 1, prompt, duration_sec: durationSec, image_name: file ? file.name : null, image_data: imageData });
       document.getElementById("promptInput").value = "";
       document.getElementById("imageInput").value = "";
-      previewVoices();
+      previewAutoVoices();
       renderScenes();
     }
 
-    function removeScene(index) {
-      scenes.splice(index, 1);
-      scenes.forEach((s, i) => s.id = i + 1);
+    function removeScene(i) {
+      scenes.splice(i, 1);
+      scenes.forEach((s, idx) => s.id = idx + 1);
       renderScenes();
     }
 
     function renderScenes() {
-      const voiceMap = buildAutoVoiceMap(scenes);
-      const list = document.getElementById("scenesList");
-      list.innerHTML = scenes.map((s, idx) => {
-        const speakers = extractSpeakers(s.prompt);
-        const chips = speakers.map(sp => `<span class="chip">${escapeHtml(sp)} → ${voiceMap[sp]}</span>`).join("");
-        return `
-          <div class="scene">
-            ${s.image_data
-              ? `<img src="${s.image_data}" alt="scene" />`
-              : `<div class="placeholder">🎞️</div>`}
-            <div class="meta">
-              <strong>مشهد #${s.id}</strong> • <span class="muted">${s.duration_sec} ثانية</span>
-              <div style="margin-top:4px;">${escapeHtml(s.prompt || "بدون برومبت")}</div>
-              ${chips ? `<div class="chips">${chips}</div>` : `<div class="muted">صوت تلقائي افتراضي</div>`}
-            </div>
-            <button class="danger" onclick="removeScene(${idx})">حذف</button>
-          </div>
-        `;
+      const map = buildAutoMap(scenes);
+      document.getElementById("scenesList").innerHTML = scenes.map((s, i) => {
+        const sp = extractSpeakers(s.prompt);
+        const chips = sp.map(k => `<span class="chip">${escapeHtml(k)} → ${map[k]}</span>`).join("");
+        return `<div class="scene">
+          ${s.image_data ? `<img src="${s.image_data}" alt="scene" />` : `<div class="placeholder">🎞️</div>`}
+          <div class="meta"><strong>مشهد #${s.id}</strong> • <span class="muted">${s.duration_sec} ثانية</span>
+          <div style="margin-top:4px;">${escapeHtml(s.prompt || "بدون برومبت")}</div>${chips}</div>
+          <button class="danger" onclick="removeScene(${i})">حذف</button>
+        </div>`;
       }).join("");
     }
 
-    function buildPayload() {
-      return {
-        title: document.getElementById("movieTitle").value.trim() || "Untitled Movie",
-        fps: 24,
-        resolution: "1280x720",
-        voice_strategy: "auto_unique_per_speaker",
-        voice_map: buildAutoVoiceMap(scenes),
-        scenes
-      };
-    }
-
     function downloadJSON() {
-      const payload = buildPayload();
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "storyboard.json";
-      a.click();
-      URL.revokeObjectURL(url);
+      const payload = { title: document.getElementById("movieTitle").value.trim() || "Untitled", voice_map: buildAutoMap(scenes), scenes };
+      const b = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const u = URL.createObjectURL(b);
+      const a = document.createElement("a"); a.href = u; a.download = "storyboard.json"; a.click();
+      URL.revokeObjectURL(u);
     }
 
     function setStatus(msg, linkHtml = "") {
-      const el = document.getElementById("statusBox");
-      el.innerHTML = escapeHtml(msg) + (linkHtml ? `\n${linkHtml}` : "");
+      document.getElementById("statusBox").innerHTML = escapeHtml(msg) + (linkHtml ? `\n${linkHtml}` : "");
     }
 
-    async function sendAndBuild() {
-      if (!scenes.length) {
-        setStatus("أضف مشهداً واحداً على الأقل قبل الإرسال.");
-        return;
+    async function postJson(url, body) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 180000);
+      try {
+        const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal });
+        const txt = await res.text();
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${txt}`);
+        return JSON.parse(txt);
+      } finally {
+        clearTimeout(t);
       }
+    }
 
+    async function buildMovie() {
+      if (!scenes.length) return setStatus("أضف مشهداً واحداً على الأقل.");
       const btn = document.getElementById("buildBtn");
       btn.disabled = true;
-      setStatus("جاري إرسال الطلب وتوليد الفيلم (قد يستغرق دقيقة إذا كان السيرفر يستيقظ)...");
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 180000);
+      const title = document.getElementById("movieTitle").value.trim() || "Untitled";
+      const voiceMap = buildAutoMap(scenes);
+      const jobIds = [];
+      let edge = 0, gtts = 0, fail = 0;
 
       try {
-        const res = await fetch(`${API_BASE}/generate`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(buildPayload()),
-          signal: controller.signal
-        });
-
-        if (!res.ok) {
-          const errTxt = await res.text();
-          throw new Error(`فشل التوليد (${res.status}): ${errTxt}`);
+        for (let i = 0; i < scenes.length; i++) {
+          setStatus(`⏳ توليد المشهد ${i + 1} من ${scenes.length}...`);
+          const data = await postJson(`${API_BASE}/generate`, { title, fps: 24, resolution: "1280x720", voice_map: voiceMap, scenes: [scenes[i]] });
+          jobIds.push(data.job_id);
+          edge += data.tts?.edge || 0;
+          gtts += data.tts?.gtts || 0;
+          fail += data.tts?.fail || 0;
         }
 
-        const data = await res.json();
-        const fullUrl = `${API_BASE}${data.download_url}`;
-        const tts = data.tts || { ok: 0, fail: 0, edge: 0, gtts: 0, errors: [] };
-        const parsedCount = (data.scenes_parsed || []).reduce(
-          (acc, s) => acc + (s.lines ? s.lines.length : 0),
-          0
-        );
-
-        let report = "✅ الفيديو جاهز\n";
-        report += `الأسطر: ${parsedCount} | نجح: ${tts.ok} (edge: ${tts.edge || 0}, gtts: ${tts.gtts || 0}) | فشل: ${tts.fail}`;
-
-        if (tts.ok === 0) {
-          report += "\n⚠️ تنبيه: لا يوجد صوت في الفيديو لأن محركات الصوت فشلت تماماً.";
-        }
-        if (tts.errors && tts.errors.length) {
-          report += `\nتفاصيل الخطأ:\n- ${tts.errors.slice(0, 5).join("\n- ")}`;
+        let url = `${API_BASE}/download/${jobIds[0]}`;
+        if (jobIds.length > 1) {
+          setStatus(`🎬 دمج ${jobIds.length} مشاهد...`);
+          const m = await postJson(`${API_BASE}/merge`, { title, job_ids: jobIds });
+          url = `${API_BASE}${m.download_url}`;
         }
 
-        setStatus(report, `<a href="${fullUrl}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
-      } catch (err) {
-        if (err.name === "AbortError") {
-          setStatus("خطأ: انتهت مهلة الانتظار (أكثر من 3 دقائق). جرّب بمشهد أقصر أو بدون صورة.");
-        } else {
-          setStatus(`خطأ: ${err.message} — تأكد أن الاتصال مستقر وأنك عطّلت أي مانع إعلانات/تتبع على الرابط.`);
-        }
+        setStatus(`✅ جاهز (${jobIds.length} مشاهد) | edge=${edge}, gtts=${gtts}, fail=${fail}`, `<a href="${url}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
+      } catch (e) {
+        setStatus(`❌ خطأ: ${e.name === "AbortError" ? "انتهت المهلة" : e.message}`);
       } finally {
-        clearTimeout(timer);
         btn.disabled = false;
       }
     }
 
-    previewVoices();
+    previewAutoVoices();
   </script>
 </body>
 </html>
