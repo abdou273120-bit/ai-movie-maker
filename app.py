@@ -499,9 +499,9 @@ def probe_duration(media_path: Path) -> float:
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
-        return max(0.5, float(out))
+        return max(0.0, float(out))
     except Exception:
-        return 3.0
+        return 0.0
 
 
 def run_cmd(cmd: List[str]) -> None:
@@ -582,24 +582,22 @@ def make_motion_clip(
     stats: Dict[str, Any],
 ) -> None:
     w, h = size
-    frames = max(1, int(round(duration * fps)))
+    dur = max(1.0, float(duration))
     if motion_mode == "sky_pan":
         vf = (
-            f"scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},"
-            f"zoompan=z='1.12-0.08*on/{frames}':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{frames})':d={frames}:s={w}x{h}:fps={fps},"
-            f"eq=brightness=0.04:saturation=1.1,format=yuv420p"
+            f"scale={int(w*1.15)}:{int(h*1.15)}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h}:x='(iw-{w})/2':y='(ih-{h})*(1-min(t/{dur},1))',"
+            f"fps={fps},eq=brightness=0.04:saturation=1.1,format=yuv420p"
         )
     else:
         vf = (
-            f"scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},"
-            f"zoompan=z='min(zoom+0.0012,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps={fps},"
-            f"format=yuv420p"
+            f"scale={int(w*1.12)}:{int(h*1.12)}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h}:x='(iw-{w})/2':y='(ih-{h})/2',"
+            f"fps={fps},format=yuv420p"
         )
     run_cmd([
         "ffmpeg", "-y", "-loop", "1", "-i", str(img_path),
-        "-vf", vf, "-t", f"{duration:.2f}", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_mp4),
+        "-vf", vf, "-t", f"{dur:.2f}", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_mp4),
     ])
     stats["ffmpeg_motion"] += 1
 
@@ -651,6 +649,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
         "ffmpeg_motion": 0,
         "hf_image": 0,
         "errors": [],
+        "debug_durations": [],
     }
     runtime_state: Dict[str, Any] = {"t2v_disabled": False}
     used_voices = set()
@@ -669,10 +668,12 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
 
             if not has_user_img:
                 got_video = try_hf_t2v(sc.prompt, dur, (w, h), base_mp4, stats, runtime_state)
-                if got_video:
+                if got_video and probe_duration(base_mp4) >= 1.0:
                     norm_mp4 = job_dir / f"base_norm_{idx}.mp4"
                     normalize_video_for_concat(base_mp4, dur, fps, (w, h), norm_mp4)
                     base_mp4 = norm_mp4
+                else:
+                    got_video = False
 
             if not got_video:
                 if not img_ready:
@@ -681,15 +682,16 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
                         stats["hf_image"] += 1
                 if not img_ready:
                     make_fallback_image(sc.prompt, (w, h), img_path)
-                if not try_hf_video(img_path, sc.prompt, base_mp4, stats):
+                if not try_hf_video(img_path, sc.prompt, base_mp4, stats) or probe_duration(base_mp4) < 1.0:
                     make_motion_clip(img_path, dur, fps, (w, h), "default", base_mp4, stats)
 
             final_seg = job_dir / f"seg_{idx}_0.mp4"
             run_cmd([
                 "ffmpeg", "-y", "-i", str(base_mp4),
                 "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-                "-t", f"{dur:.2f}", "-c:v", "copy", "-c:a", "aac", "-shortest", str(final_seg),
+                "-t", f"{dur:.2f}", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(final_seg),
             ])
+            stats["debug_durations"].append({"scene": idx, "line": 0, "target_dur": round(dur, 2), "seg_dur": round(probe_duration(final_seg), 2)})
             clip_paths.append(final_seg)
             continue
 
@@ -706,7 +708,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
                 run_cmd(["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", f"{dur:.2f}", str(wav_path)])
                 audio_src = wav_path
             else:
-                dur = probe_duration(mp3_path) + 0.25
+                dur = max(1.0, probe_duration(mp3_path) + 0.25)
                 audio_src = mp3_path
 
             motion_mode = "sky_pan" if re.search(r"سماء|نجوم|star|sky|look up", text + " " + sc.prompt, re.I) else "default"
@@ -716,7 +718,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
 
             if not has_user_img:
                 raw_t2v = job_dir / f"t2v_raw_{idx}_{l_idx}.mp4"
-                if try_hf_t2v(line_prompt, dur, (w, h), raw_t2v, stats, runtime_state):
+                if try_hf_t2v(line_prompt, dur, (w, h), raw_t2v, stats, runtime_state) and probe_duration(raw_t2v) >= 1.0:
                     normalize_video_for_concat(raw_t2v, dur, fps, (w, h), seg_video)
                     got_video = True
 
@@ -727,7 +729,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
                         stats["hf_image"] += 1
                 if not img_ready:
                     make_fallback_image(line_prompt, (w, h), img_path)
-                if not try_hf_video(img_path, line_prompt, seg_video, stats):
+                if not try_hf_video(img_path, line_prompt, seg_video, stats) or probe_duration(seg_video) < 1.0:
                     make_motion_clip(img_path, dur, fps, (w, h), motion_mode, seg_video, stats)
 
             out_seg = job_dir / f"seg_{idx}_{l_idx}.mp4"
@@ -757,6 +759,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
                     "-c:a", "aac", "-b:a", "128k",
                     "-shortest", str(out_seg),
                 ])
+            stats["debug_durations"].append({"scene": idx, "line": l_idx, "target_dur": round(dur, 2), "seg_dur": round(probe_duration(out_seg), 2)})
             clip_paths.append(out_seg)
 
     final_mp4 = job_dir / "output.mp4"
