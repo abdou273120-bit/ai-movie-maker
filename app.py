@@ -10,6 +10,7 @@ import edge_tts
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from gtts import gTTS
 from pydantic import BaseModel
 
 app = FastAPI()
@@ -91,22 +92,42 @@ def escape_drawtext(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def synth_gtts_sync(text: str, out_mp3: Path) -> bool:
+    tts = gTTS(text=text, lang="ar")
+    tts.save(str(out_mp3))
+    return out_mp3.exists() and out_mp3.stat().st_size > 200
+
+
 async def synth_with_fallback(
     text: str,
     preferred_voice: str,
     out_mp3: Path,
     errors_out: list[str],
+    engine_stats: dict[str, int],
 ) -> str | None:
     candidates = [preferred_voice] + [v for v in VOICE_POOL if v != preferred_voice]
     for voice in candidates:
         try:
             comm = edge_tts.Communicate(text=text, voice=voice)
-            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=25)
+            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=20)
             if out_mp3.exists() and out_mp3.stat().st_size > 200:
-                return voice
-            errors_out.append(f"{voice}: ملف صوتي فارغ أو صغير جداً")
+                engine_stats["edge"] += 1
+                return f"edge:{voice}"
         except Exception as e:
-            errors_out.append(f"{voice}: {type(e).__name__}: {e}")
+            if len(errors_out) < 8:
+                errors_out.append(f"edge:{voice} -> {type(e).__name__}: {e}")
+
+    try:
+        ok = await asyncio.to_thread(synth_gtts_sync, text, out_mp3)
+        if ok:
+            engine_stats["gtts"] += 1
+            return "gtts:ar"
+        if len(errors_out) < 8:
+            errors_out.append("gtts:ar -> ملف صوتي فارغ")
+    except Exception as e:
+        if len(errors_out) < 8:
+            errors_out.append(f"gtts:ar -> {type(e).__name__}: {e}")
+
     return None
 
 
@@ -131,7 +152,7 @@ async def generate_movie(payload: StoryboardPayload):
 
     assigned = {k.strip(): v.strip() for k, v in (payload.voice_map or {}).items() if k and v}
     pool_idx = 0
-    tts_stats = {"ok": 0, "fail": 0, "errors": []}
+    tts_stats = {"ok": 0, "fail": 0, "edge": 0, "gtts": 0, "errors": []}
 
     def pick_voice(speaker: str) -> str:
         nonlocal pool_idx
@@ -156,8 +177,14 @@ async def generate_movie(payload: StoryboardPayload):
 
         for l_idx, (speaker, text) in enumerate(lines, start=1):
             mp3 = work / f"s{idx:02d}_l{l_idx:02d}.mp3"
-            used_voice = await synth_with_fallback(text, pick_voice(speaker), mp3, tts_stats["errors"])
-            if used_voice:
+            used_engine = await synth_with_fallback(
+                text,
+                pick_voice(speaker),
+                mp3,
+                tts_stats["errors"],
+                tts_stats,
+            )
+            if used_engine:
                 part_files.append(mp3)
                 captions.append(f"{speaker}: {text}")
                 tts_stats["ok"] += 1
