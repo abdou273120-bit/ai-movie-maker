@@ -3,49 +3,232 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>صانع الأفلام - Storyboard</title>
+  <title>صانع الأفلام - Auto Voices & Build</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #0b1320; color: #f1f5f9; margin: 0; padding: 16px; }
-    .box { max-width: 720px; margin: 0 auto; background: #132035; border: 1px solid #2b4162; border-radius: 14px; padding: 16px; }
-    h1 { margin: 0 0 12px; font-size: 20px; color: #38bdf8; }
-    .row { display: grid; gap: 10px; margin-bottom: 12px; }
-    input, textarea, button { font-family: inherit; border-radius: 10px; border: 1px solid #334155; padding: 10px; background: #0b1320; color: #fff; }
-    textarea { min-height: 70px; resize: vertical; }
-    .btns { display: flex; flex-wrap: wrap; gap: 8px; }
-    button { cursor: pointer; font-weight: bold; border: none; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0b1320;
+      color: #f1f5f9;
+      margin: 0;
+      padding: 16px;
+    }
+    .box {
+      max-width: 780px;
+      margin: 0 auto;
+      background: #132035;
+      border: 1px solid #2b4162;
+      border-radius: 16px;
+      padding: 18px;
+    }
+    h1 { margin: 0 0 6px; font-size: 21px; color: #38bdf8; }
+    .sub { color: #94a3b8; font-size: 13px; margin-bottom: 14px; }
+    .card {
+      background: #0b1320;
+      border: 1px solid #243652;
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .card-title { font-size: 13px; font-weight: 700; color: #7dd3fc; margin-bottom: 8px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    @media (max-width: 600px) { .grid-2 { grid-template-columns: 1fr; } }
+    input, textarea, button {
+      font-family: inherit;
+      border-radius: 10px;
+      border: 1px solid #334155;
+      padding: 10px;
+      background: #0b1320;
+      color: #fff;
+      width: 100%;
+    }
+    textarea { min-height: 96px; resize: vertical; }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    button { cursor: pointer; font-weight: 700; border: none; width: auto; padding: 10px 14px; }
     .primary { background: #0ea5e9; color: #04131f; }
     .success { background: #10b981; color: #041f16; }
-    .danger { background: #ef4444; color: #fff; padding: 6px 10px; }
-    .scene { background: #0b1320; border: 1px solid #243652; border-radius: 12px; padding: 12px; margin-top: 10px; display: flex; gap: 12px; align-items: flex-start; }
-    .scene img { width: 92px; height: 64px; object-fit: cover; border-radius: 8px; background: #1e293b; }
-    .meta { flex: 1; font-size: 13px; }
+    .launch { background: #f59e0b; color: #1a1103; }
+    .danger { background: #ef4444; color: #fff; padding: 6px 10px; font-size: 12px; }
     .muted { color: #94a3b8; font-size: 12px; }
+    .scene {
+      background: #0b1320;
+      border: 1px solid #243652;
+      border-radius: 12px;
+      padding: 12px;
+      margin-top: 10px;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+    }
+    .scene img, .placeholder {
+      width: 92px;
+      height: 64px;
+      border-radius: 8px;
+      object-fit: cover;
+      background: #1e293b;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .meta { flex: 1; font-size: 13px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chip {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #172a46;
+      border: 1px solid #33537e;
+      color: #bae6fd;
+    }
+    .status {
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 10px;
+      background: #09101b;
+      border: 1px solid #294163;
+      font-size: 13px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+    }
+    a { color: #38bdf8; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h1>🎬 منشئ سيناريو الفيلم (JSON Storyboard)</h1>
+    <h1>🎬 منشئ الأفلام التلقائي (Auto Voices + GitHub Build)</h1>
+    <div class="sub">يستخرج الحوارات من البرومبت تلقائياً، يوزّع أصواتاً غير متكررة على الشخصيات، ويرسل البناء مباشرة.</div>
 
-    <div class="row">
-      <input id="movieTitle" placeholder="عنوان الفيلم (مثال: أسرار الأعماق)" value="فيلم تجريبي" />
-      <textarea id="promptInput" placeholder="البرومبت (مثال: Cinematic wide shot of a lighthouse in storm)"></textarea>
-      <div style="display:flex; gap:10px;">
-        <input id="durationInput" type="number" min="1" max="30" value="4" style="width:120px;" title="المدة بالثواني" />
-        <input id="narrationInput" placeholder="التعليق / الترجمة (اختياري)" style="flex:1;" />
+    <div class="card">
+      <div class="card-title">⚙️ إعدادات الإرسال التلقائي (تُحفظ محلياً في المتصفح)</div>
+      <div class="grid-2">
+        <input id="ghOwner" placeholder="اسم الحساب (مثال: abdou273120-bit)" />
+        <input id="ghRepo" placeholder="اسم المستودع (مثال: ai-movie-maker)" />
+        <input id="ghWorkflow" placeholder="ملف Workflow (build-movie.yml)" value="build-movie.yml" />
+        <input id="ghToken" type="password" placeholder="GitHub Token (Contents + Actions RW)" />
       </div>
-      <input id="imageInput" type="file" accept="image/*" />
+      <div class="btns">
+        <button class="primary" onclick="saveConfig()">💾 حفظ الإعدادات</button>
+      </div>
     </div>
 
-    <div class="btns">
-      <button class="primary" onclick="addScene()">➕ إضافة مشهد</button>
-      <button class="success" onclick="downloadJSON()">⬇️ تحميل storyboard.json</button>
+    <div class="card">
+      <div class="card-title">📝 إضافة مشهد جديد</div>
+      <div class="grid-2" style="margin-bottom:8px;">
+        <input id="movieTitle" placeholder="عنوان الفيلم" value="فيلم تجريبي" />
+        <input id="durationInput" type="number" min="1" max="60" value="8" placeholder="المدة بالثواني" />
+      </div>
+      <textarea id="promptInput" placeholder="اكتب البرومبت والحوار معاً، مثلاً:
+Scene: Traditional Basra room at night.
+الراوي: في ذلك البيت البسيط كانت العائلة تترقب.
+سيرين: هل سمعت صوت الرياح؟
+أبوها: نعم يا ابنتي، ابقي قريبة." oninput="previewVoices()"></textarea>
+      <div class="muted" id="voicePreview" style="margin:6px 0 8px;">الشخصيات المكتشفة: لا يوجد حوار بعد</div>
+      <input id="imageInput" type="file" accept="image/*" style="margin-bottom:8px;" />
+      <div class="btns">
+        <button class="primary" onclick="addScene()">➕ إضافة مشهد</button>
+        <button class="success" onclick="downloadJSON()">⬇️ تحميل storyboard.json</button>
+        <button class="launch" id="buildBtn" onclick="sendAndBuild()">🚀 إرسال وتوليد الفيلم تلقائياً</button>
+      </div>
     </div>
 
     <div id="scenesList"></div>
+    <div class="status" id="statusBox">الحالة: جاهز.</div>
   </div>
 
   <script>
     const scenes = [];
+
+    const VOICE_POOL = [
+      "ar-DZ-IsmaelNeural",
+      "ar-EG-SalmaNeural",
+      "ar-SA-HamedNeural",
+      "ar-SY-AmanyNeural",
+      "ar-EG-ShakirNeural",
+      "ar-JO-SanaNeural",
+      "ar-IQ-BasselNeural",
+      "ar-MA-JamalNeural",
+      "ar-TN-HediNeural",
+      "ar-LB-RamiNeural",
+      "ar-QA-AmalNeural"
+    ];
+
+    const IGNORED_TAGS = new Set([
+      "scene", "animation", "background", "camera", "lighting",
+      "audio", "style", "shot", "duration", "fps", "resolution"
+    ]);
+
+    function extractSpeakers(promptText) {
+      const speakers = [];
+      const seen = new Set();
+      const lines = (promptText || "").split(/\r?\n/);
+
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        const m = line.match(/^([^:\n]{1,30})\s*:\s*(.+)$/);
+        if (!m) continue;
+        const speaker = m[1].trim();
+        const key = speaker.toLowerCase();
+        if (IGNORED_TAGS.has(key)) continue;
+        if (!seen.has(key)) {
+          seen.add(key);
+          speakers.push(speaker);
+        }
+      }
+      return speakers;
+    }
+
+    function buildAutoVoiceMap(allScenes) {
+      const map = {};
+      let poolIndex = 0;
+
+      // أولوية للراوي إن وُجد
+      for (const sc of allScenes) {
+        for (const sp of extractSpeakers(sc.prompt)) {
+          const lower = sp.toLowerCase();
+          if ((sp === "الراوي" || lower === "narrator") && !map[sp]) {
+            map[sp] = VOICE_POOL[0];
+          }
+        }
+      }
+
+      for (const sc of allScenes) {
+        for (const sp of extractSpeakers(sc.prompt)) {
+          if (map[sp]) continue;
+          // تجنب تكرار الأصوات المستعملة مسبقاً قدر الإمكان
+          const used = new Set(Object.values(map));
+          let chosen = VOICE_POOL.find(v => !used.has(v));
+          if (!chosen) {
+            chosen = VOICE_POOL[poolIndex % VOICE_POOL.length];
+            poolIndex++;
+          }
+          map[sp] = chosen;
+        }
+      }
+      return map;
+    }
+
+    function previewVoices() {
+      const text = document.getElementById("promptInput").value;
+      const speakers = extractSpeakers(text);
+      const el = document.getElementById("voicePreview");
+      if (!speakers.length) {
+        el.textContent = "الشخصيات المكتشفة: لا يوجد حوار بصيغة (اسم: نص) — سيُستخدم صوت الراوي الافتراضي.";
+        return;
+      }
+      const map = buildAutoVoiceMap([{ prompt: text }]);
+      el.innerHTML = "الشخصيات المكتشفة (توزيع تلقائي): " +
+        speakers.map(s => `<span class="chip">${escapeHtml(s)} → ${map[s]}</span>`).join(" ");
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
 
     function readFileAsDataURL(file) {
       return new Promise((resolve) => {
@@ -58,12 +241,11 @@
 
     async function addScene() {
       const prompt = document.getElementById("promptInput").value.trim();
-      const durationSec = Math.max(1, Number(document.getElementById("durationInput").value || 4));
-      const narration = document.getElementById("narrationInput").value.trim();
+      const durationSec = Math.max(1, Number(document.getElementById("durationInput").value || 8));
       const file = document.getElementById("imageInput").files[0];
 
       if (!prompt && !file) {
-        alert("أدخل برومبت أو اختر صورة على الأقل.");
+        setStatus("أدخل برومبت أو اختر صورة على الأقل.");
         return;
       }
 
@@ -72,14 +254,13 @@
         id: scenes.length + 1,
         prompt,
         duration_sec: durationSec,
-        narration,
         image_name: file ? file.name : null,
         image_data: imageData
       });
 
       document.getElementById("promptInput").value = "";
-      document.getElementById("narrationInput").value = "";
       document.getElementById("imageInput").value = "";
+      previewVoices();
       renderScenes();
     }
 
@@ -90,27 +271,40 @@
     }
 
     function renderScenes() {
+      const voiceMap = buildAutoVoiceMap(scenes);
       const list = document.getElementById("scenesList");
-      list.innerHTML = scenes.map((s, idx) => `
-        <div class="scene">
-          ${s.image_data ? `<img src="${s.image_data}" alt="scene" />` : `<div style="width:92px;height:64px;border-radius:8px;background:#1e293b;display:flex;align-items:center;justify-content:center;">🎞️</div>`}
-          <div class="meta">
-            <strong>مشهد #${s.id}</strong> • <span class="muted">${s.duration_sec} ثانية</span>
-            <div>${s.prompt || "<span class='muted'>بدون برومبت</span>"}</div>
-            ${s.narration ? `<div class="muted">📝 ${s.narration}</div>` : ""}
+      list.innerHTML = scenes.map((s, idx) => {
+        const speakers = extractSpeakers(s.prompt);
+        const chips = speakers.map(sp => `<span class="chip">${escapeHtml(sp)} → ${voiceMap[sp]}</span>`).join("");
+        return `
+          <div class="scene">
+            ${s.image_data
+              ? `<img src="${s.image_data}" alt="scene" />`
+              : `<div class="placeholder">🎞️</div>`}
+            <div class="meta">
+              <strong>مشهد #${s.id}</strong> • <span class="muted">${s.duration_sec} ثانية</span>
+              <div style="margin-top:4px;">${escapeHtml(s.prompt || "بدون برومبت")}</div>
+              ${chips ? `<div class="chips">${chips}</div>` : `<div class="muted">صوت تلقائي افتراضي</div>`}
+            </div>
+            <button class="danger" onclick="removeScene(${idx})">حذف</button>
           </div>
-          <button class="danger" onclick="removeScene(${idx})">حذف</button>
-        </div>
-      `).join("");
+        `;
+      }).join("");
     }
 
-    function downloadJSON() {
-      const payload = {
+    function buildPayload() {
+      return {
         title: document.getElementById("movieTitle").value.trim() || "Untitled Movie",
         fps: 24,
         resolution: "1280x720",
+        voice_strategy: "auto_unique_per_speaker",
+        voice_map: buildAutoVoiceMap(scenes),
         scenes
       };
+    }
+
+    function downloadJSON() {
+      const payload = buildPayload();
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -119,6 +313,149 @@
       a.click();
       URL.revokeObjectURL(url);
     }
+
+    function saveConfig() {
+      const cfg = {
+        owner: document.getElementById("ghOwner").value.trim(),
+        repo: document.getElementById("ghRepo").value.trim(),
+        workflow: document.getElementById("ghWorkflow").value.trim() || "build-movie.yml",
+        token: document.getElementById("ghToken").value.trim()
+      };
+      localStorage.setItem("ahlaqly_movie_cfg", JSON.stringify(cfg));
+      setStatus("تم حفظ إعدادات GitHub محلياً في المتصفح.");
+    }
+
+    function loadConfig() {
+      const raw = localStorage.getItem("ahlaqly_movie_cfg");
+      if (!raw) {
+        const parts = location.hostname.split(".");
+        if (parts.length >= 3 && parts[1] === "github") {
+          document.getElementById("ghOwner").value = parts[0];
+        }
+        const pathParts = location.pathname.split("/").filter(Boolean);
+        if (pathParts.length >= 1) {
+          document.getElementById("ghRepo").value = pathParts[0];
+        }
+        return;
+      }
+      try {
+        const cfg = JSON.parse(raw);
+        document.getElementById("ghOwner").value = cfg.owner || "";
+        document.getElementById("ghRepo").value = cfg.repo || "";
+        document.getElementById("ghWorkflow").value = cfg.workflow || "build-movie.yml";
+        document.getElementById("ghToken").value = cfg.token || "";
+      } catch (_) {}
+    }
+
+    function toBase64Utf8(str) {
+      const bytes = new TextEncoder().encode(str);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    function setStatus(msg, linkHtml = "") {
+      const el = document.getElementById("statusBox");
+      el.innerHTML = escapeHtml(msg) + (linkHtml ? `\n${linkHtml}` : "");
+    }
+
+    async function sendAndBuild() {
+      const owner = document.getElementById("ghOwner").value.trim();
+      const repo = document.getElementById("ghRepo").value.trim();
+      const workflow = document.getElementById("ghWorkflow").value.trim() || "build-movie.yml";
+      const token = document.getElementById("ghToken").value.trim();
+
+      if (!owner || !repo || !token) {
+        setStatus("أدخل اسم الحساب، اسم المستودع، و GitHub Token أولاً.");
+        return;
+      }
+      if (!scenes.length) {
+        setStatus("أضف مشهداً واحداً على الأقل قبل الإرسال.");
+        return;
+      }
+
+      const btn = document.getElementById("buildBtn");
+      btn.disabled = true;
+
+      try {
+        const headers = {
+          "Authorization": `Bearer ${token}`,
+          "Accept": "application/vnd.github+json",
+          "Content-Type": "application/json"
+        };
+
+        setStatus("1/3 جاري رفع storyboard.json إلى GitHub...");
+        const fileUrl = `https://api.github.com/repos/${owner}/${repo}/contents/storyboard.json`;
+        let sha = undefined;
+        const getRes = await fetch(fileUrl, { headers });
+        if (getRes.ok) {
+          const existing = await getRes.json();
+          sha = existing.sha;
+        }
+
+        const contentB64 = toBase64Utf8(JSON.stringify(buildPayload(), null, 2));
+        const putRes = await fetch(fileUrl, {
+          method: "PUT",
+          headers,
+          body: JSON.stringify({
+            message: "Update storyboard.json from web app",
+            content: contentB64,
+            ...(sha ? { sha } : {})
+          })
+        });
+        if (!putRes.ok) {
+          throw new Error(`فشل رفع storyboard.json (${putRes.status})`);
+        }
+
+        setStatus("2/3 جاري تشغيل بناء الفيلم تلقائياً...");
+        const dispatchUrl = `https://api.github.com/repos/${owner}/${repo}/actions/workflows/${workflow}/dispatches`;
+        const runRes = await fetch(dispatchUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ref: "main" })
+        });
+        if (!runRes.ok) {
+          throw new Error(`فشل تشغيل Workflow (${runRes.status})`);
+        }
+
+        const actionsUrl = `https://github.com/${owner}/${repo}/actions`;
+        setStatus("3/3 تم بدء البناء! جاري المتابعة تلقائياً...", `<a href="${actionsUrl}" target="_blank">فتح صفحة التحميل / Actions</a>`);
+
+        for (let attempt = 0; attempt < 36; attempt++) {
+          await new Promise(r => setTimeout(r, 10000));
+          const runsRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/actions/workflows/${workflow}/runs?per_page=1`, { headers });
+          if (!runsRes.ok) continue;
+          const runsData = await runsRes.json();
+          const latest = runsData.workflow_runs && runsData.workflow_runs[0];
+          if (!latest) continue;
+
+          if (latest.status === "completed") {
+            if (latest.conclusion === "success") {
+              setStatus(
+                "✅ اكتمل إنتاج الفيلم بنجاح!",
+                `<a href="${latest.html_url}" target="_blank">تحميل movie.mp4 من Artifacts</a>`
+              );
+            } else {
+              setStatus(
+                `❌ فشل البناء (${latest.conclusion}).`,
+                `<a href="${latest.html_url}" target="_blank">معاينة سجل الخطأ</a>`
+              );
+            }
+            return;
+          }
+          setStatus(`3/3 قيد المعالجة (${latest.status})... محاولة ${attempt + 1}/36`, `<a href="${latest.html_url}" target="_blank">متابعة مباشرة</a>`);
+        }
+
+        setStatus("انتهت مهلة المتابعة في المتصفح، لكن البناء قد يكون ما زال شغالاً في الخلفية.", `<a href="${actionsUrl}" target="_blank">تحقق من هنا</a>`);
+      } catch (err) {
+        setStatus(`خطأ: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    loadConfig();
+    previewVoices();
   </script>
 </body>
 </html>
