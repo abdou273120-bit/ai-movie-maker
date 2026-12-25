@@ -26,29 +26,23 @@ app.add_middleware(
 JOBS_DIR = Path(tempfile.gettempdir()) / "movie_jobs"
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
-MALE_VOICES = [
-    "ar-DZ-IsmaelNeural",
+# قوائم أصوات عربية متنوعة (مرتبة لتفادي التكرار)
+ADULT_MALE_VOICES = [
     "ar-SA-HamedNeural",
     "ar-EG-ShakirNeural",
+    "ar-DZ-IsmaelNeural",
     "ar-IQ-BasselNeural",
     "ar-MA-JamalNeural",
     "ar-TN-HediNeural",
     "ar-LB-RamiNeural",
 ]
 
-FEMALE_VOICES = [
+ADULT_FEMALE_VOICES = [
     "ar-EG-SalmaNeural",
     "ar-SY-AmanyNeural",
     "ar-JO-SanaNeural",
     "ar-QA-AmalNeural",
 ]
-
-VOICE_PROFILES = {
-    "ar-EG-SalmaNeural": {"rate": "-4%", "pitch": "-2Hz"},
-    "ar-SY-AmanyNeural": {"rate": "+0%", "pitch": "+4Hz"},
-    "ar-JO-SanaNeural": {"rate": "+2%", "pitch": "+6Hz"},
-    "ar-QA-AmalNeural": {"rate": "-2%", "pitch": "+0Hz"},
-}
 
 IGNORED_TAGS = {
     "scene", "animation", "background", "camera", "lighting",
@@ -72,12 +66,15 @@ SKIP_PREFIXES = (
 
 FEMALE_HINTS = (
     "أم", "ام", "بنت", "ابنة", "سيرين", "ليلى",
-    "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية",
+    "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية", "جدة", "عجوز",
 )
 MALE_HINTS = (
     "راوي", "أب", "اب", "أبو", "ابو", "رجل",
-    "ولد", "ابن", "شيخ", "ملك", "بطل",
+    "ولد", "ابن", "شيخ", "ملك", "بطل", "جد", "عجوز",
 )
+
+CHILD_HINTS = ("طفل", "طفلة", "ولد", "بنت", "ابنة", "ابن", "صغير", "صغيرة", "غلام")
+ELDER_HINTS = ("شيخ", "عجوز", "جد", "جدة", "كبير في السن", "مسن", "مسنة", "هرم")
 
 
 class SceneItem(BaseModel):
@@ -123,7 +120,6 @@ def split_chunks(text: str, max_len: int = 180) -> list[str]:
 
 
 def extract_voiced_lines(prompt: str) -> list[tuple[str, str]]:
-    """إذا وُجدت وسوم [VO] يُؤخذ ما بداخلها فقط؛ وإلا يُؤخذ الحوار العربي الصريح."""
     raw_lines = [ln.strip() for ln in (prompt or "").splitlines() if ln.strip()]
     has_vo = any(
         re.match(r"^\s*\[(?:vo|voice|tts|dialog|dialogue)\]", ln.lstrip("•-*# "), re.I)
@@ -178,9 +174,28 @@ def infer_gender(speaker: str) -> str:
     return "male"
 
 
+def infer_age_group(speaker: str) -> str:
+    s = (speaker or "").strip().lower()
+    if any(h in s for h in ELDER_HINTS):
+        return "elder"
+    if any(h in s for h in CHILD_HINTS):
+        return "child"
+    return "adult"
+
+
+def voice_prosody(gender: str, age_group: str) -> tuple[str, str]:
+    if age_group == "child":
+        return ("+8%", "+10Hz") if gender == "female" else ("+6%", "+8Hz")
+    if age_group == "elder":
+        return ("-10%", "-5Hz") if gender == "female" else ("-12%", "-6Hz")
+    if gender == "female":
+        return ("-2%", "+0Hz")
+    return ("-3%", "+0Hz")
+
+
 def auto_voice_for_speaker(speaker: str, used_voices: set[str]) -> str:
     gender = infer_gender(speaker)
-    pool = FEMALE_VOICES if gender == "female" else MALE_VOICES
+    pool = ADULT_FEMALE_VOICES if gender == "female" else ADULT_MALE_VOICES
     h = int(hashlib.md5(speaker.encode("utf-8")).hexdigest(), 16)
     start = h % len(pool)
 
@@ -190,7 +205,7 @@ def auto_voice_for_speaker(speaker: str, used_voices: set[str]) -> str:
             used_voices.add(v)
             return v
 
-    other = MALE_VOICES if gender == "female" else FEMALE_VOICES
+    other = ADULT_MALE_VOICES if gender == "female" else ADULT_FEMALE_VOICES
     for v in other:
         if v not in used_voices:
             used_voices.add(v)
@@ -226,49 +241,54 @@ def escape_drawtext(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def synth_gtts_pitched(text: str, out_mp3: Path, gender: str) -> bool:
+def synth_gtts_clean(text: str, out_mp3: Path, gender: str, age_group: str) -> bool:
     raw_mp3 = out_mp3.with_suffix(".raw.mp3")
     gTTS(text=text, lang="ar").save(str(raw_mp3))
     if not raw_mp3.exists() or raw_mp3.stat().st_size <= 200:
         return False
 
-    if gender == "male":
-        subprocess.run([
-            "ffmpeg", "-y", "-i", str(raw_mp3),
-            "-af", "asetrate=44100*0.76,aresample=44100,atempo=1.30",
-            "-c:a", "libmp3lame", "-q:a", "4", str(out_mp3)
-        ], check=True)
+    # fallback نظيف بلا تشويه معدني مفرط
+    if gender == "male" and age_group == "elder":
+        af = "asetrate=44100*0.86,aresample=44100,atempo=1.16"
+    elif gender == "male":
+        af = "asetrate=44100*0.90,aresample=44100,atempo=1.11"
     else:
         raw_mp3.replace(out_mp3)
+        return out_mp3.exists() and out_mp3.stat().st_size > 200
 
+    subprocess.run([
+        "ffmpeg", "-y", "-i", str(raw_mp3),
+        "-af", af,
+        "-c:a", "libmp3lame", "-q:a", "4", str(out_mp3)
+    ], check=True)
     raw_mp3.unlink(missing_ok=True)
     return out_mp3.exists() and out_mp3.stat().st_size > 200
 
 
 async def synth_line(text: str, speaker: str, voice: str, out_mp3: Path, stats: dict) -> bool:
     gender = infer_gender(speaker)
-    sp_low = (speaker or "").lower()
-    prof = VOICE_PROFILES.get(voice, {"rate": "+0%", "pitch": "+0Hz"})
-    rate, pitch = prof["rate"], prof["pitch"]
+    age_group = infer_age_group(speaker)
+    rate, pitch = voice_prosody(gender, age_group)
 
-    if gender == "female":
-        if any(k in sp_low for k in ("أم", "ام", "زوجة", "امرأة")):
-            rate, pitch = "-6%", "-4Hz"
-        elif any(k in sp_low for k in ("بنت", "ابنة", "فتاة", "طفلة")):
-            rate, pitch = "+4%", "+8Hz"
+    # 1) محاولة edge-tts مع ضبط خفيف للسرعة والطبقة
+    for attempt_args in (
+        {"rate": rate, "pitch": pitch},
+        {"rate": rate},
+        {},
+    ):
+        try:
+            comm = edge_tts.Communicate(text=text, voice=voice, **attempt_args)
+            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=20)
+            if out_mp3.exists() and out_mp3.stat().st_size > 200:
+                stats["edge"] += 1
+                return True
+        except Exception as e:
+            if len(stats["errors"]) < 5:
+                stats["errors"].append(f"edge:{voice} -> {type(e).__name__}")
 
+    # 2) fallback نظيف إلى gTTS
     try:
-        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
-        await asyncio.wait_for(comm.save(str(out_mp3)), timeout=20)
-        if out_mp3.exists() and out_mp3.stat().st_size > 200:
-            stats["edge"] += 1
-            return True
-    except Exception as e:
-        if len(stats["errors"]) < 5:
-            stats["errors"].append(f"edge:{voice} -> {type(e).__name__}")
-
-    try:
-        ok = await asyncio.to_thread(synth_gtts_pitched, text, out_mp3, gender)
+        ok = await asyncio.to_thread(synth_gtts_clean, text, out_mp3, gender, age_group)
         if ok:
             stats["gtts"] += 1
             return True
@@ -324,13 +344,9 @@ async def generate_movie(payload: StoryboardPayload):
         voiced_segments = []
 
         for l_idx, (speaker, text) in enumerate(lines, start=1):
-            voice = payload.voice_map.get(speaker)
-            if not voice:
-                if speaker not in speaker_voices:
-                    speaker_voices[speaker] = auto_voice_for_speaker(speaker, used_voices)
-                voice = speaker_voices[speaker]
-            else:
-                speaker_voices[speaker] = voice
+            if speaker not in speaker_voices:
+                speaker_voices[speaker] = auto_voice_for_speaker(speaker, used_voices)
+            voice = speaker_voices[speaker]
 
             mp3 = work / f"s{idx:02d}_l{l_idx:02d}.mp3"
             if await synth_line(text, speaker, voice, mp3, stats):
