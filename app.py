@@ -1,6 +1,5 @@
 import base64
 import io
-import math
 import os
 import random
 import re
@@ -351,7 +350,6 @@ def make_fallback_image(prompt: str, size: tuple, out_path: Path) -> None:
             rad = rng.choice([1, 1, 2])
             lum = rng.randint(190, 255)
             draw.ellipse([sx - rad, sy - rad, sx + rad, sy + rad], fill=(lum, lum, min(255, lum + 15)))
-        # هالة خفيفة في الأفق
         for rad, col in ((180, (24, 38, 72)), (110, (42, 62, 108))):
             cx, cy = int(w * 0.5), int(h * 0.55)
             draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=col, width=2)
@@ -362,7 +360,6 @@ def make_fallback_image(prompt: str, size: tuple, out_path: Path) -> None:
             g = int(18 + 20 * (1 - abs(t - 0.6)))
             b = int(14 + 10 * t)
             draw.line([(0, y), (w, y)], fill=(r, g, b))
-        # توهج دافئ شبيه بالمصباح في الوسط
         cx, cy = int(w * 0.5), int(h * 0.52)
         for rad, col in ((170, (70, 42, 18)), (105, (125, 76, 28)), (48, (215, 155, 68))):
             draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=col)
@@ -511,6 +508,45 @@ def run_cmd(cmd: List[str]) -> None:
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr[-300:])
+
+
+def concat_videos_safe(inputs: List[Path], work_dir: Path, out_mp4: Path) -> None:
+    if len(inputs) == 1:
+        run_cmd([
+            "ffmpeg", "-y", "-i", str(inputs[0]),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", str(out_mp4),
+        ])
+        return
+
+    concat_txt = work_dir / "concat.txt"
+    concat_txt.write_text("\n".join(f"file '{p.as_posix()}'" for p in inputs), encoding="utf-8")
+    try:
+        run_cmd([
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", str(out_mp4),
+        ])
+    except Exception:
+        filter_parts: List[str] = []
+        maps: List[str] = []
+        for i, p in enumerate(inputs):
+            filter_parts.append(f"[{i}:v]setsar=1[v{i}];[{i}:a]aformat=sample_rates=44100:channel_layouts=stereo[a{i}]")
+            maps.extend([f"[v{i}]", f"[a{i}]"])
+        fc = ";".join(filter_parts) + f";{''.join(maps)}concat=n={len(inputs)}:v=1:a=1[vout][aout]"
+        cmd = ["ffmpeg", "-y"]
+        for p in inputs:
+            cmd.extend(["-i", str(p)])
+        cmd.extend([
+            "-filter_complex", fc,
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", str(out_mp4),
+        ])
+        run_cmd(cmd)
 
 
 def try_hf_video(img_path: Path, prompt: str, out_mp4: Path, stats: Dict[str, Any]) -> bool:
@@ -724,12 +760,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
             clip_paths.append(out_seg)
 
     final_mp4 = job_dir / "output.mp4"
-    if len(clip_paths) == 1:
-        shutil.copyfile(clip_paths[0], final_mp4)
-    else:
-        concat_txt = job_dir / "concat.txt"
-        concat_txt.write_text("\n".join(f"file '{p.as_posix()}'" for p in clip_paths), encoding="utf-8")
-        run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(final_mp4)])
+    concat_videos_safe(clip_paths, job_dir, final_mp4)
 
     return {
         "job_id": job_id,
@@ -753,9 +784,7 @@ def merge_jobs(req: MergeReq) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     out_mp4 = out_dir / "output.mp4"
 
-    concat_txt = out_dir / "concat.txt"
-    concat_txt.write_text("\n".join(f"file '{p.as_posix()}'" for p in inputs), encoding="utf-8")
-    run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(out_mp4)])
+    concat_videos_safe(inputs, out_dir, out_mp4)
 
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", str(out_mp4)],
