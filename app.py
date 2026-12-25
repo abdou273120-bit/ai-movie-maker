@@ -83,7 +83,7 @@ class SceneItem(BaseModel):
 
 class StoryboardPayload(BaseModel):
     title: str = "Untitled Movie"
-    fps: int = 24
+    fps: int = 15
     resolution: str = "1280x720"
     voice_map: dict[str, str] = {}
     scenes: list[SceneItem]
@@ -116,18 +116,20 @@ def split_chunks(text: str, max_len: int = 180) -> list[str]:
 
 
 def extract_voiced_lines(prompt: str) -> list[tuple[str, str]]:
-    """يستخرج فقط الأسطر الموسومة للصوت ([VO] / [VOICE]) أو الحوار العربي الصريح."""
-    lines = []
-    for raw in (prompt or "").splitlines():
-        line = raw.strip().lstrip("•-*# ")
-        if not line:
-            continue
+    """إذا وُجدت وسوم [VO] يُؤخذ ما بداخلها فقط؛ وإلا يُؤخذ الحوار العربي الصريح."""
+    raw_lines = [ln.strip() for ln in (prompt or "").splitlines() if ln.strip()]
+    has_vo = any(
+        re.match(r"^\s*\[(?:vo|voice|tts|dialog|dialogue)\]", ln.lstrip("•-*# "), re.I)
+        for ln in raw_lines
+    )
 
+    lines = []
+    for raw in raw_lines:
+        line = raw.lstrip("•-*# ").strip()
         low = line.lower()
         if any(low.startswith(p) for p in SKIP_PREFIXES):
             continue
 
-        # 1) صيغة صريحة بالرمز: [VO] الراوي: "النص"
         m_tag = re.match(
             r"^\[(?:vo|voice|tts|dialog|dialogue)\]\s*([^:\n]{1,35})\s*:\s*(.+)$",
             line,
@@ -140,19 +142,18 @@ def extract_voiced_lines(prompt: str) -> list[tuple[str, str]]:
                 lines.append((speaker, ch))
             continue
 
-        # 2) صيغة حوار عربي مباشر (اسم: نص) بشرط وجود حروف عربية في النص المنطوق
+        if has_vo:
+            continue
+
         m_ar = re.match(r"^([^:\n]{1,35})\s*:\s*(.+)$", line)
         if m_ar:
             speaker = m_ar.group(1).strip()
             text = m_ar.group(2).strip().strip('"').strip("“”")
-            if speaker.lower() in IGNORED_TAGS:
-                continue
-            if re.search(r"[\u0600-\u06FF]", text):
+            if speaker.lower() not in IGNORED_TAGS and re.search(r"[\u0600-\u06FF]", text):
                 for ch in split_chunks(text):
                     lines.append((speaker, ch))
             continue
 
-        # 3) سطر عربي خالص بين علامتي تنصيص (تعليق صوتي)
         if re.match(r'^["“].+["”]$', line) and re.search(r"[\u0600-\u06FF]", line):
             clean = line.strip('"').strip("“”").strip()
             for ch in split_chunks(clean):
@@ -297,7 +298,7 @@ async def generate_movie(payload: StoryboardPayload):
     stats = {"ok": 0, "fail": 0, "edge": 0, "gtts": 0, "errors": []}
 
     font_path = find_font()
-    fps = max(12, min(24, int(payload.fps or 24)))
+    fps = max(12, min(20, int(payload.fps or 15)))
     width, height = parse_resolution(payload.resolution)
     clips = []
 
