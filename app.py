@@ -35,6 +35,7 @@ HF_VIDEO_API = os.environ.get("HF_VIDEO_API", "").strip()
 HF_IMAGE_SPACE = os.environ.get("HF_IMAGE_SPACE", "").strip()
 HF_IMAGE_API = os.environ.get("HF_IMAGE_API", "").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+ENABLE_SUBTITLES = os.environ.get("ENABLE_SUBTITLES", "false").strip().lower() in ("1", "true", "yes", "on")
 
 app = FastAPI(title="AI Movie Maker API")
 app.add_middleware(
@@ -172,6 +173,18 @@ def extract_visual_prompt(prompt: str) -> str:
             continue
         lines.append(s)
     return " ".join(lines).strip() or "Cinematic film scene, warm lighting, high detail"
+
+
+def build_line_visual_prompt(scene_prompt: str, line_text: str) -> str:
+    base = extract_visual_prompt(scene_prompt)
+    cues: List[str] = []
+    if re.search(r"ماء|إبريق|كأس|water|drink", line_text, re.I):
+        cues.append("mother placing a pitcher and cool water cups in front of the family")
+    if re.search(r"سماء|نجوم|star|sky|look up|انظر", line_text, re.I):
+        cues.append("family looking up then camera tilts smoothly to a clear night sky full of stars")
+    if cues:
+        return f"{base}. Action: {'; '.join(cues)}"
+    return base
 
 
 def pick_voice(speaker: str, voice_map: Dict[str, str], used: set) -> str:
@@ -320,12 +333,6 @@ def find_arabic_font() -> Optional[str]:
     for p in candidates:
         if Path(p).exists():
             return p
-    for root in (Path("/usr/share/fonts"), FONTS_DIR):
-        if root.exists():
-            for p in root.rglob("*.ttf"):
-                low = p.name.lower()
-                if any(k in low for k in ("arabic", "naskh", "amiri", "cairo", "tajawal")):
-                    return str(p)
     return None
 
 
@@ -619,39 +626,51 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
             motion_mode = "sky_pan" if re.search(r"سماء|نجوم|star|sky|look up", text + " " + sc.prompt, re.I) else "default"
             seg_video = job_dir / f"motion_{idx}_{l_idx}.mp4"
             got_video = False
+            line_prompt = build_line_visual_prompt(sc.prompt, text)
 
             if not has_user_img:
                 raw_t2v = job_dir / f"t2v_raw_{idx}_{l_idx}.mp4"
-                if try_hf_t2v(f"{sc.prompt}. {text}", dur, (w, h), raw_t2v, stats):
+                if try_hf_t2v(line_prompt, dur, (w, h), raw_t2v, stats):
                     normalize_video_for_concat(raw_t2v, dur, fps, (w, h), seg_video)
                     got_video = True
 
             if not got_video:
                 if not img_ready:
-                    img_ready = try_hf_image_from_prompt(f"{sc.prompt}. {text}", img_path, stats["errors"])
+                    img_ready = try_hf_image_from_prompt(line_prompt, img_path, stats["errors"])
                     if img_ready:
                         stats["hf_image"] += 1
                 if not img_ready:
-                    make_fallback_image(sc.prompt, (w, h), img_path)
-                if not try_hf_video(img_path, f"{sc.prompt}. {text}", seg_video, stats):
+                    make_fallback_image(line_prompt, (w, h), img_path)
+                if not try_hf_video(img_path, line_prompt, seg_video, stats):
                     make_motion_clip(img_path, dur, fps, (w, h), motion_mode, seg_video, stats)
 
-            sub_png = job_dir / f"sub_{idx}_{l_idx}.png"
-            render_subtitle_png(speaker, text, w, sub_png)
-
             out_seg = job_dir / f"seg_{idx}_{l_idx}.mp4"
-            run_cmd([
-                "ffmpeg", "-y",
-                "-i", str(seg_video),
-                "-i", str(sub_png),
-                "-i", str(audio_src),
-                "-filter_complex", "[0:v][1:v]overlay=0:H-h[v]",
-                "-map", "[v]", "-map", "2:a",
-                "-t", f"{dur:.2f}",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k",
-                "-shortest", str(out_seg),
-            ])
+            if ENABLE_SUBTITLES:
+                sub_png = job_dir / f"sub_{idx}_{l_idx}.png"
+                render_subtitle_png(speaker, text, w, sub_png)
+                run_cmd([
+                    "ffmpeg", "-y",
+                    "-i", str(seg_video),
+                    "-i", str(sub_png),
+                    "-i", str(audio_src),
+                    "-filter_complex", "[0:v][1:v]overlay=0:H-h[v]",
+                    "-map", "[v]", "-map", "2:a",
+                    "-t", f"{dur:.2f}",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k",
+                    "-shortest", str(out_seg),
+                ])
+            else:
+                run_cmd([
+                    "ffmpeg", "-y",
+                    "-i", str(seg_video),
+                    "-i", str(audio_src),
+                    "-map", "0:v", "-map", "1:a",
+                    "-t", f"{dur:.2f}",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k",
+                    "-shortest", str(out_seg),
+                ])
             clip_paths.append(out_seg)
 
     final_mp4 = job_dir / "output.mp4"
