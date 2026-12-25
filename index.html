@@ -187,19 +187,21 @@ AUDIO RULES: characters remain silent.
       return new Promise(resolve => {
         if (!file) return resolve(null);
         let done = false;
+        let latestDataUrl = null;
         const finish = val => {
           if (!done) {
             done = true;
             clearTimeout(timer);
-            resolve(val);
+            resolve(val || latestDataUrl);
           }
         };
-        const timer = setTimeout(() => finish(null), 5000);
+        const timer = setTimeout(() => finish(latestDataUrl), 6000);
 
         const r = new FileReader();
         r.onload = () => {
           const dataUrl = r.result;
           if (typeof dataUrl !== "string") return finish(null);
+          latestDataUrl = dataUrl;
           const img = new Image();
           img.onload = () => {
             try {
@@ -239,6 +241,9 @@ AUDIO RULES: characters remain silent.
       try {
         setStatus("⏳ جاري تجهيز المشهد...");
         const imageData = file ? await readCompressedImage(file) : null;
+        if (file && !imageData) {
+          return setStatus("⚠️ تعذر قراءة الصورة المختارة، جرّب صورة أخرى.");
+        }
         scenes.push({
           id: scenes.length + 1,
           prompt,
@@ -250,7 +255,7 @@ AUDIO RULES: characters remain silent.
         fileEl.value = "";
         previewAutoVoices();
         renderScenes();
-        setStatus(`✅ تمت إضافة المشهد #${scenes.length}. اضغط توليد الفيلم تلقائياً.`);
+        setStatus(`✅ تمت إضافة المشهد #${scenes.length}${imageData ? " (مع صورة)" : " (بدون صورة)"}. اضغط توليد الفيلم تلقائياً.`);
       } catch (e) {
         setStatus(`❌ تعذر إضافة المشهد: ${e.message || e}`);
       } finally {
