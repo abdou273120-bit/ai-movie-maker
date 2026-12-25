@@ -82,10 +82,12 @@ AUDIO RULES: characters remain silent.
     const FEMALE_HINTS = ["أم", "ام", "بنت", "ابنة", "سيرين", "ليلى", "مريم", "فاطمة", "زوجة", "امرأة", "فتاة", "راوية"];
 
     function extractSpeakers(text) {
+      const rawLines = (text || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const hasVo = rawLines.some(l => /^\s*\[(?:vo|voice|tts|dialog|dialogue)\]/i.test(l.replace(/^[•\-*# ]+/, "")));
       const out = [], seen = new Set();
-      for (const raw of (text || "").split(/\r?\n/)) {
-        const line = raw.trim().replace(/^[•\-*# ]+/, "");
-        if (!line) continue;
+
+      for (const raw of rawLines) {
+        const line = raw.replace(/^[•\-*# ]+/, "").trim();
         const low = line.toLowerCase();
         if (SKIP_PREFIXES.some(p => low.startsWith(p))) continue;
 
@@ -96,6 +98,8 @@ AUDIO RULES: characters remain silent.
           if (!seen.has(k)) { seen.add(k); out.push(sp); }
           continue;
         }
+
+        if (hasVo) continue;
 
         const mAr = line.match(/^([^:\n]{1,35})\s*:\s*(.+)$/);
         if (mAr) {
@@ -225,7 +229,14 @@ AUDIO RULES: characters remain silent.
     }
 
     async function wakeServer() {
-      try { await fetch(`${API_BASE}/health`, { method: "GET" }); } catch (_) {}
+      for (let i = 0; i < 3; i++) {
+        try {
+          const r = await fetch(`${API_BASE}/health`, { cache: "no-store" });
+          if (r.ok) return true;
+        } catch (_) {}
+        await new Promise(res => setTimeout(res, 4000));
+      }
+      return false;
     }
 
     async function postJson(url, body) {
@@ -258,12 +269,13 @@ AUDIO RULES: characters remain silent.
 
       try {
         setStatus("⚡ إيقاظ السيرفر...");
-        await wakeServer();
+        const awake = await wakeServer();
+        if (!awake) throw new Error("السيرفر لم يستجب بعد عدة محاولات.");
 
         for (let i = 0; i < scenes.length; i++) {
           setStatus(`⏳ توليد المشهد ${i + 1} من ${scenes.length}...`);
           const data = await postJson(`${API_BASE}/generate`, {
-            title, fps: 24, resolution: "1280x720", voice_map: voiceMap, scenes: [scenes[i]]
+            title, fps: 15, resolution: "1280x720", voice_map: voiceMap, scenes: [scenes[i]]
           });
           jobIds.push(data.job_id);
           edge += data.tts?.edge || 0;
