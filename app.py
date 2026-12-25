@@ -1,6 +1,8 @@
 import base64
 import io
+import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -179,7 +181,7 @@ def build_line_visual_prompt(scene_prompt: str, line_text: str) -> str:
     base = extract_visual_prompt(scene_prompt)
     cues: List[str] = []
     if re.search(r"ماء|إبريق|كأس|water|drink", line_text, re.I):
-        cues.append("mother placing a pitcher and cool water cups in front of the family")
+        cues.append("same exact room and same low wooden table, mother placing a clay pitcher and cool water cups in front of the family")
     if re.search(r"سماء|نجوم|star|sky|look up|انظر", line_text, re.I):
         cues.append("family looking up then camera tilts smoothly to a clear night sky full of stars")
     if cues:
@@ -242,12 +244,12 @@ def resolve_api_names(client: Any, configured: str) -> List[Optional[str]]:
 def extract_media_path(res: Any, keys: tuple) -> Optional[str]:
     cand = res[0] if isinstance(res, (list, tuple)) and res else res
     if isinstance(cand, dict):
-        for k in keys:
+        for k in (*keys, "value"):
             if cand.get(k):
                 cand = cand[k]
                 break
     if isinstance(cand, dict):
-        cand = cand.get("path") or cand.get("url")
+        cand = cand.get("path") or cand.get("url") or cand.get("value")
     if cand and Path(str(cand)).exists():
         return str(cand)
     return None
@@ -268,8 +270,20 @@ def predict_with_endpoints(client: Any, api_candidates: List[Optional[str]], arg
     raise RuntimeError("No Gradio endpoint succeeded")
 
 
-def try_hf_t2v(prompt: str, duration_sec: float, size: tuple, out_mp4: Path, stats: Dict[str, Any]) -> bool:
-    if not HF_T2V_SPACE or Client is None:
+def is_quota_error(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(k in low for k in ("zerogpu", "exceeded", "quota", "limit", "rate limit", "429"))
+
+
+def try_hf_t2v(
+    prompt: str,
+    duration_sec: float,
+    size: tuple,
+    out_mp4: Path,
+    stats: Dict[str, Any],
+    runtime_state: Dict[str, Any],
+) -> bool:
+    if not HF_T2V_SPACE or Client is None or runtime_state.get("t2v_disabled"):
         return False
     w, h = size
     aspect = "9:16 (480x832)" if h > w else "16:9 (832x480)"
@@ -291,7 +305,10 @@ def try_hf_t2v(prompt: str, duration_sec: float, size: tuple, out_mp4: Path, sta
             return True
         stats["errors"].append(f"hf_t2v:unexpected_output:{str(res)[:80]}")
     except Exception as e:
-        stats["errors"].append(f"hf_t2v:{type(e).__name__}:{str(e)[:130]}")
+        err_txt = f"{type(e).__name__}:{str(e)[:130]}"
+        stats["errors"].append(f"hf_t2v:{err_txt}")
+        if is_quota_error(err_txt):
+            runtime_state["t2v_disabled"] = True
     return False
 
 
@@ -314,10 +331,42 @@ def try_hf_image_from_prompt(prompt: str, out_path: Path, errors: List[str]) -> 
 
 def make_fallback_image(prompt: str, size: tuple, out_path: Path) -> None:
     w, h = size
-    img = Image.new("RGB", (w, h), (11, 19, 32))
+    low = (prompt or "").lower()
+    is_sky = any(k in low for k in ("سماء", "نجوم", "star", "sky", "nebula", "night sky"))
+
+    img = Image.new("RGB", (w, h), (8, 12, 24))
     draw = ImageDraw.Draw(img)
-    txt = extract_visual_prompt(prompt)[:90]
-    draw.text((40, h // 2 - 15), txt, fill=(148, 163, 184))
+
+    if is_sky:
+        for y in range(h):
+            t = y / max(1, h - 1)
+            r = int(8 + 14 * t)
+            g = int(12 + 24 * t)
+            b = int(34 + 44 * t)
+            draw.line([(0, y), (w, y)], fill=(r, g, b))
+        rng = random.Random(42)
+        for _ in range(140):
+            sx = rng.randint(0, w - 1)
+            sy = rng.randint(0, int(h * 0.85))
+            rad = rng.choice([1, 1, 2])
+            lum = rng.randint(190, 255)
+            draw.ellipse([sx - rad, sy - rad, sx + rad, sy + rad], fill=(lum, lum, min(255, lum + 15)))
+        # هالة خفيفة في الأفق
+        for rad, col in ((180, (24, 38, 72)), (110, (42, 62, 108))):
+            cx, cy = int(w * 0.5), int(h * 0.55)
+            draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=col, width=2)
+    else:
+        for y in range(h):
+            t = y / max(1, h - 1)
+            r = int(28 + 38 * (1 - abs(t - 0.6)))
+            g = int(18 + 20 * (1 - abs(t - 0.6)))
+            b = int(14 + 10 * t)
+            draw.line([(0, y), (w, y)], fill=(r, g, b))
+        # توهج دافئ شبيه بالمصباح في الوسط
+        cx, cy = int(w * 0.5), int(h * 0.52)
+        for rad, col in ((170, (70, 42, 18)), (105, (125, 76, 28)), (48, (215, 155, 68))):
+            draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=col)
+
     img.save(out_path, format="JPEG", quality=88)
 
 
@@ -567,6 +616,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
         "hf_image": 0,
         "errors": [],
     }
+    runtime_state: Dict[str, Any] = {"t2v_disabled": False}
     used_voices = set()
     clip_paths: List[Path] = []
 
@@ -582,7 +632,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
             got_video = False
 
             if not has_user_img:
-                got_video = try_hf_t2v(sc.prompt, dur, (w, h), base_mp4, stats)
+                got_video = try_hf_t2v(sc.prompt, dur, (w, h), base_mp4, stats, runtime_state)
                 if got_video:
                     norm_mp4 = job_dir / f"base_norm_{idx}.mp4"
                     normalize_video_for_concat(base_mp4, dur, fps, (w, h), norm_mp4)
@@ -630,7 +680,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
 
             if not has_user_img:
                 raw_t2v = job_dir / f"t2v_raw_{idx}_{l_idx}.mp4"
-                if try_hf_t2v(line_prompt, dur, (w, h), raw_t2v, stats):
+                if try_hf_t2v(line_prompt, dur, (w, h), raw_t2v, stats, runtime_state):
                     normalize_video_for_concat(raw_t2v, dur, fps, (w, h), seg_video)
                     got_video = True
 
