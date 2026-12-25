@@ -34,7 +34,7 @@
 <body>
   <div class="box">
     <h1>🎬 منشئ الأفلام التلقائي (Render + [VO] صوت)</h1>
-    <div class="sub">الوصف البصري يبقى صامتاً، والصوت يُولّد فقط للأسطر الموسومة بـ [VO] أو الحوار العربي الصريح.</div>
+    <div class="sub">الكتابة تظهر مع صوت كل شخصية وتختفي كي تسكت، والوصف البصري يبقى صامتاً.</div>
 
     <div class="card">
       <div class="grid-2" style="margin-bottom:8px;">
@@ -229,7 +229,7 @@ AUDIO RULES: characters remain silent.
     }
 
     async function wakeServer() {
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 4; i++) {
         try {
           const r = await fetch(`${API_BASE}/health`, { cache: "no-store" });
           if (r.ok) return true;
@@ -241,7 +241,7 @@ AUDIO RULES: characters remain silent.
 
     async function postJson(url, body) {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 300000);
+      const t = setTimeout(() => ctrl.abort(), 600000);
       try {
         const res = await fetch(url, {
           method: "POST",
@@ -298,7 +298,7 @@ AUDIO RULES: characters remain silent.
         if (errors.length) report += `\nأخطاء: ${errors.slice(0, 4).join(" | ")}`;
         setStatus(report, `<a href="${url}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
       } catch (e) {
-        setStatus(`❌ خطأ: ${e.name === "AbortError" ? "انتهت المهلة (5 دقائق)" : e.message}`);
+        setStatus(`❌ خطأ: ${e.name === "AbortError" ? "انتهت المهلة (10 دقائق)" : e.message}`);
       } finally {
         btn.disabled = false;
       }
