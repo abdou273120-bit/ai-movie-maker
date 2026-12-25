@@ -330,10 +330,23 @@ Scene: Traditional Basra room at night.
 
         const data = await res.json();
         const fullUrl = `${API_BASE}${data.download_url}`;
-        setStatus(
-          "✅ الفيلم جاهز للتحميل مباشرة!",
-          `<a href="${fullUrl}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`
+        const tts = data.tts || { ok: 0, fail: 0, errors: [] };
+        const parsedCount = (data.scenes_parsed || []).reduce(
+          (acc, s) => acc + (s.lines ? s.lines.length : 0),
+          0
         );
+
+        let report = "✅ الفيديو جاهز\n";
+        report += `الأسطر المستخرجة: ${parsedCount} | أصوات نجحت: ${tts.ok} | أصوات فشلت: ${tts.fail}`;
+
+        if (tts.ok === 0) {
+          report += "\n⚠️ تنبيه: لا يوجد صوت في الفيديو لأن edge-tts فشل تماماً.";
+        }
+        if (tts.errors && tts.errors.length) {
+          report += `\nتفاصيل الخطأ:\n- ${tts.errors.slice(0, 5).join("\n- ")}`;
+        }
+
+        setStatus(report, `<a href="${fullUrl}" download="movie.mp4">⬇️ تحميل movie.mp4</a>`);
       } catch (err) {
         setStatus(`خطأ: ${err.message}`);
       } finally {
