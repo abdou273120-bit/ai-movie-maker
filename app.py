@@ -4,7 +4,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -27,8 +26,12 @@ APP_DIR = Path(__file__).resolve().parent
 WORK_DIR = Path(os.environ.get("WORK_DIR", "/tmp/movie_jobs"))
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 
+HF_T2V_SPACE = os.environ.get("HF_T2V_SPACE", "").strip()
+HF_T2V_API = os.environ.get("HF_T2V_API", "").strip()
 HF_VIDEO_SPACE = os.environ.get("HF_VIDEO_SPACE", "").strip()
+HF_VIDEO_API = os.environ.get("HF_VIDEO_API", "").strip()
 HF_IMAGE_SPACE = os.environ.get("HF_IMAGE_SPACE", "").strip()
+HF_IMAGE_API = os.environ.get("HF_IMAGE_API", "").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 
 app = FastAPI(title="AI Movie Maker API")
@@ -113,10 +116,10 @@ def infer_gender(speaker: str) -> str:
 def infer_pitch_hz(speaker: str) -> str:
     low = (speaker or "").strip().lower()
     if any(k in low for k in ("ولد", "طفل", "صغير", "غلام", "ابن", "بنت", "طفلة")):
-        return "+18%"
+        return "+35Hz"
     if infer_gender(speaker) == "female":
-        return "+4%"
-    return "+0%"
+        return "+10Hz"
+    return "+0Hz"
 
 
 def parse_vo_lines(prompt: str) -> List[Dict[str, str]]:
@@ -197,21 +200,98 @@ def save_base64_image(image_data: Optional[str], out_path: Path) -> bool:
         return False
 
 
+def make_hf_client(space_id: str) -> Any:
+    kwargs: Dict[str, Any] = {}
+    if HF_TOKEN:
+        kwargs["token"] = HF_TOKEN
+    return Client(space_id, **kwargs)
+
+
+def resolve_api_names(client: Any, configured: str) -> List[Optional[str]]:
+    names: List[Optional[str]] = []
+    if configured:
+        names.append(configured if configured.startswith("/") else f"/{configured}")
+    try:
+        info = client.view_api(return_format="dict")
+        named = list((info or {}).get("named_endpoints", {}).keys())
+        for ep in named:
+            if ep not in names:
+                names.append(ep)
+    except Exception:
+        pass
+    if not names:
+        names.append(None)
+    return names
+
+
+def extract_media_path(res: Any, keys: tuple) -> Optional[str]:
+    cand = res[0] if isinstance(res, (list, tuple)) and res else res
+    if isinstance(cand, dict):
+        for k in keys:
+            if cand.get(k):
+                cand = cand[k]
+                break
+    if isinstance(cand, dict):
+        cand = cand.get("path") or cand.get("url")
+    if cand and Path(str(cand)).exists():
+        return str(cand)
+    return None
+
+
+def predict_with_endpoints(client: Any, api_candidates: List[Optional[str]], arg_sets: List[tuple]) -> Any:
+    last_err: Optional[Exception] = None
+    for api_name in api_candidates:
+        for args in arg_sets:
+            try:
+                if api_name:
+                    return client.predict(*args, api_name=api_name)
+                return client.predict(*args)
+            except Exception as e:
+                last_err = e
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("No Gradio endpoint succeeded")
+
+
+def try_hf_t2v(prompt: str, duration_sec: float, size: tuple, out_mp4: Path, stats: Dict[str, Any]) -> bool:
+    if not HF_T2V_SPACE or Client is None:
+        return False
+    w, h = size
+    aspect = "9:16 (480x832)" if h > w else "16:9 (832x480)"
+    dur = max(2.0, min(6.0, round(duration_sec, 1)))
+    vis_prompt = extract_visual_prompt(prompt)
+    try:
+        client = make_hf_client(HF_T2V_SPACE)
+        endpoints = resolve_api_names(client, HF_T2V_API)
+        arg_sets = [
+            (vis_prompt, aspect, dur),
+            (vis_prompt, aspect),
+            (vis_prompt,),
+        ]
+        res = predict_with_endpoints(client, endpoints, arg_sets)
+        media_path = extract_media_path(res, ("video", "path", "url"))
+        if media_path:
+            shutil.copyfile(media_path, out_mp4)
+            stats["hf_t2v"] += 1
+            return True
+        stats["errors"].append(f"hf_t2v:unexpected_output:{str(res)[:80]}")
+    except Exception as e:
+        stats["errors"].append(f"hf_t2v:{type(e).__name__}:{str(e)[:130]}")
+    return False
+
+
 def try_hf_image_from_prompt(prompt: str, out_path: Path, errors: List[str]) -> bool:
-    if not HF_IMAGE_SPACE or Client is None or handle_file is None:
+    if not HF_IMAGE_SPACE or Client is None:
         return False
     try:
-        kwargs: Dict[str, Any] = {}
-        if HF_TOKEN:
-            kwargs["token"] = HF_TOKEN
-        client = Client(HF_IMAGE_SPACE, **kwargs)
-        res = client.predict(extract_visual_prompt(prompt))
-        cand = res[0] if isinstance(res, (list, tuple)) and res else res
-        if isinstance(cand, dict):
-            cand = cand.get("path") or cand.get("url")
-        if cand and Path(str(cand)).exists():
-            shutil.copyfile(str(cand), out_path)
+        client = make_hf_client(HF_IMAGE_SPACE)
+        endpoints = resolve_api_names(client, HF_IMAGE_API)
+        res = predict_with_endpoints(client, endpoints, [(extract_visual_prompt(prompt),)])
+        media_path = extract_media_path(res, ("image", "path", "url"))
+        if media_path:
+            shutil.copyfile(media_path, out_path)
             return out_path.exists() and out_path.stat().st_size > 0
+        errors.append(f"hf_image:unexpected_output:{str(res)[:80]}")
     except Exception as e:
         errors.append(f"hf_image:{type(e).__name__}:{str(e)[:120]}")
     return False
@@ -229,6 +309,7 @@ def make_fallback_image(prompt: str, size: tuple, out_path: Path) -> None:
 def find_arabic_font() -> Optional[str]:
     candidates = [
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ]
     for p in candidates:
@@ -241,7 +322,8 @@ def reshape_ar(text: str) -> str:
     try:
         import arabic_reshaper
         from bidi.algorithm import get_display
-        return get_display(arabic_reshaper.reshape(text))
+        reshaped = arabic_reshaper.reshape(text)
+        return get_display(reshaped)
     except Exception:
         return text
 
@@ -270,14 +352,19 @@ def render_subtitle_png(speaker: str, text: str, width: int, out_png: Path) -> N
 
 
 async def synth_tts(text: str, voice: str, pitch: str, out_mp3: Path, stats: Dict[str, Any]) -> bool:
-    try:
-        comm = edge_tts.Communicate(text=text, voice=voice, pitch=pitch)
-        await comm.save(str(out_mp3))
-        if out_mp3.exists() and out_mp3.stat().st_size > 0:
-            stats["edge"] += 1
-            return True
-    except Exception as e:
-        stats["errors"].append(f"edge:{type(e).__name__}:{str(e)[:100]}")
+    for p_try in (pitch, "+0Hz", None):
+        try:
+            if p_try:
+                comm = edge_tts.Communicate(text=text, voice=voice, pitch=p_try)
+            else:
+                comm = edge_tts.Communicate(text=text, voice=voice)
+            await comm.save(str(out_mp3))
+            if out_mp3.exists() and out_mp3.stat().st_size > 0:
+                stats["edge"] += 1
+                return True
+        except Exception as e:
+            if p_try == pitch:
+                stats["errors"].append(f"edge:{type(e).__name__}:{str(e)[:100]}")
 
     try:
         tts = gTTS(text=text, lang="ar")
@@ -317,25 +404,34 @@ def try_hf_video(img_path: Path, prompt: str, out_mp4: Path, stats: Dict[str, An
     if not HF_VIDEO_SPACE or Client is None or handle_file is None:
         return False
     try:
-        kwargs: Dict[str, Any] = {}
-        if HF_TOKEN:
-            kwargs["token"] = HF_TOKEN
-        client = Client(HF_VIDEO_SPACE, **kwargs)
-        res = client.predict(handle_file(str(img_path)), extract_visual_prompt(prompt))
-        cand = res[0] if isinstance(res, (list, tuple)) and res else res
-        if isinstance(cand, dict):
-            cand = cand.get("video") or cand.get("path") or cand.get("url")
-        if cand and Path(str(cand)).exists():
-            shutil.copyfile(str(cand), out_mp4)
+        client = make_hf_client(HF_VIDEO_SPACE)
+        endpoints = resolve_api_names(client, HF_VIDEO_API)
+        vis_prompt = extract_visual_prompt(prompt)
+        arg_sets = [
+            (handle_file(str(img_path)), vis_prompt),
+            (vis_prompt, handle_file(str(img_path))),
+        ]
+        res = predict_with_endpoints(client, endpoints, arg_sets)
+        media_path = extract_media_path(res, ("video", "path", "url"))
+        if media_path:
+            shutil.copyfile(media_path, out_mp4)
             stats["hf_video"] += 1
             return True
-        stats["errors"].append(f"hf_video:unexpected_output:{str(cand)[:80]}")
+        stats["errors"].append(f"hf_video:unexpected_output:{str(res)[:80]}")
     except Exception as e:
         stats["errors"].append(f"hf_video:{type(e).__name__}:{str(e)[:130]}")
     return False
 
 
-def make_motion_clip(img_path: Path, duration: float, fps: int, size: tuple, motion_mode: str, out_mp4: Path, stats: Dict[str, Any]) -> None:
+def make_motion_clip(
+    img_path: Path,
+    duration: float,
+    fps: int,
+    size: tuple,
+    motion_mode: str,
+    out_mp4: Path,
+    stats: Dict[str, Any],
+) -> None:
     w, h = size
     frames = max(1, int(round(duration * fps)))
     if motion_mode == "sky_pan":
@@ -359,9 +455,26 @@ def make_motion_clip(img_path: Path, duration: float, fps: int, size: tuple, mot
     stats["ffmpeg_motion"] += 1
 
 
+def normalize_video_for_concat(src_mp4: Path, duration: float, fps: int, size: tuple, out_mp4: Path) -> None:
+    w, h = size
+    run_cmd([
+        "ffmpeg", "-y", "-i", str(src_mp4),
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps},format=yuv420p",
+        "-t", f"{duration:.2f}",
+        "-an",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        str(out_mp4),
+    ])
+
+
 @app.get("/health")
 def health() -> Dict[str, str]:
-    provider = "hf_space" if HF_VIDEO_SPACE else "ffmpeg_motion"
+    if HF_T2V_SPACE:
+        provider = "hf_t2v"
+    elif HF_VIDEO_SPACE:
+        provider = "hf_space"
+    else:
+        provider = "ffmpeg_motion"
     return {"status": "ok", "video_provider": provider}
 
 
@@ -384,6 +497,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
         "edge": 0,
         "gtts": 0,
         "fail": 0,
+        "hf_t2v": 0,
         "hf_video": 0,
         "ffmpeg_motion": 0,
         "hf_image": 0,
@@ -394,20 +508,32 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
 
     for idx, sc in enumerate(req.scenes):
         img_path = job_dir / f"scene_{idx}.jpg"
-        has_img = save_base64_image(sc.image_data, img_path)
-        if not has_img:
-            has_img = try_hf_image_from_prompt(sc.prompt, img_path, stats["errors"])
-            if has_img:
-                stats["hf_image"] += 1
-        if not has_img:
-            make_fallback_image(sc.prompt, (w, h), img_path)
+        has_user_img = save_base64_image(sc.image_data, img_path)
+        img_ready = has_user_img
 
         vo_lines = parse_vo_lines(sc.prompt)
         if not vo_lines:
             dur = max(1.0, float(sc.duration_sec or 6.0))
             base_mp4 = job_dir / f"base_{idx}.mp4"
-            if not try_hf_video(img_path, sc.prompt, base_mp4, stats):
-                make_motion_clip(img_path, dur, fps, (w, h), "default", base_mp4, stats)
+            got_video = False
+
+            if not has_user_img:
+                got_video = try_hf_t2v(sc.prompt, dur, (w, h), base_mp4, stats)
+                if got_video:
+                    norm_mp4 = job_dir / f"base_norm_{idx}.mp4"
+                    normalize_video_for_concat(base_mp4, dur, fps, (w, h), norm_mp4)
+                    base_mp4 = norm_mp4
+
+            if not got_video:
+                if not img_ready:
+                    img_ready = try_hf_image_from_prompt(sc.prompt, img_path, stats["errors"])
+                    if img_ready:
+                        stats["hf_image"] += 1
+                if not img_ready:
+                    make_fallback_image(sc.prompt, (w, h), img_path)
+                if not try_hf_video(img_path, sc.prompt, base_mp4, stats):
+                    make_motion_clip(img_path, dur, fps, (w, h), "default", base_mp4, stats)
+
             final_seg = job_dir / f"seg_{idx}_0.mp4"
             run_cmd([
                 "ffmpeg", "-y", "-i", str(base_mp4),
@@ -427,7 +553,7 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
             if not ok_tts:
                 dur = 3.0
                 wav_path = job_dir / f"sil_{idx}_{l_idx}.wav"
-                run_cmd(["ffmpeg", "-y", "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo", "-t", f"{dur:.2f}", str(wav_path)])
+                run_cmd(["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", f"{dur:.2f}", str(wav_path)])
                 audio_src = wav_path
             else:
                 dur = probe_duration(mp3_path) + 0.25
@@ -435,8 +561,23 @@ async def generate_movie(req: GenerateReq) -> Dict[str, Any]:
 
             motion_mode = "sky_pan" if re.search(r"سماء|نجوم|star|sky|look up", text + " " + sc.prompt, re.I) else "default"
             seg_video = job_dir / f"motion_{idx}_{l_idx}.mp4"
-            if not try_hf_video(img_path, f"{sc.prompt}. {text}", seg_video, stats):
-                make_motion_clip(img_path, dur, fps, (w, h), motion_mode, seg_video, stats)
+            got_video = False
+
+            if not has_user_img:
+                raw_t2v = job_dir / f"t2v_raw_{idx}_{l_idx}.mp4"
+                if try_hf_t2v(f"{sc.prompt}. {text}", dur, (w, h), raw_t2v, stats):
+                    normalize_video_for_concat(raw_t2v, dur, fps, (w, h), seg_video)
+                    got_video = True
+
+            if not got_video:
+                if not img_ready:
+                    img_ready = try_hf_image_from_prompt(f"{sc.prompt}. {text}", img_path, stats["errors"])
+                    if img_ready:
+                        stats["hf_image"] += 1
+                if not img_ready:
+                    make_fallback_image(sc.prompt, (w, h), img_path)
+                if not try_hf_video(img_path, f"{sc.prompt}. {text}", seg_video, stats):
+                    make_motion_clip(img_path, dur, fps, (w, h), motion_mode, seg_video, stats)
 
             sub_png = job_dir / f"sub_{idx}_{l_idx}.png"
             render_subtitle_png(speaker, text, w, sub_png)
