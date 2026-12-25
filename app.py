@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from gtts import gTTS
 from pydantic import BaseModel
 
-app = FastAPI()
+app = FastAPI(title="AI Movie Maker API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -156,6 +156,18 @@ def get_duration(path: Path) -> float:
     return max(0.4, float(out))
 
 
+def has_audio_stream(path: Path) -> bool:
+    try:
+        out = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "a",
+            "-show_entries", "stream=codec_type",
+            "-of", "csv=p=0", str(path)
+        ], text=True).strip()
+        return "audio" in out
+    except Exception:
+        return False
+
+
 def escape_drawtext(text: str) -> str:
     text = text.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
     return re.sub(r"\s+", " ", text).strip()
@@ -219,6 +231,11 @@ def parse_resolution(res_str: str) -> tuple[int, int]:
     if not m:
         return (1280, 720)
     return (min(1280, max(480, int(m.group(1)))), min(720, max(360, int(m.group(2)))))
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
 
 
 @app.post("/generate")
@@ -324,6 +341,7 @@ async def generate_movie(payload: StoryboardPayload):
     return {
         "job_id": job_id,
         "download_url": f"/download/{job_id}",
+        "has_audio_stream": has_audio_stream(out_mp4),
         "tts": stats,
         "voice_map_used": speaker_voices,
     }
@@ -357,7 +375,11 @@ def merge_jobs(payload: MergePayload):
         str(out_mp4)
     ], check=True)
 
-    return {"job_id": merged_id, "download_url": f"/download/{merged_id}"}
+    return {
+        "job_id": merged_id,
+        "download_url": f"/download/{merged_id}",
+        "has_audio_stream": has_audio_stream(out_mp4),
+    }
 
 
 @app.get("/download/{job_id}")
