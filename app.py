@@ -24,7 +24,9 @@ except Exception:
 
 APP_DIR = Path(__file__).resolve().parent
 WORK_DIR = Path(os.environ.get("WORK_DIR", "/tmp/movie_jobs"))
+FONTS_DIR = Path(os.environ.get("FONTS_DIR", "/tmp/fonts"))
 WORK_DIR.mkdir(parents=True, exist_ok=True)
+FONTS_DIR.mkdir(parents=True, exist_ok=True)
 
 HF_T2V_SPACE = os.environ.get("HF_T2V_SPACE", "").strip()
 HF_T2V_API = os.environ.get("HF_T2V_API", "").strip()
@@ -308,46 +310,101 @@ def make_fallback_image(prompt: str, size: tuple, out_path: Path) -> None:
 
 def find_arabic_font() -> Optional[str]:
     candidates = [
+        str(FONTS_DIR / "NotoNaskhArabic-Regular.ttf"),
+        str(FONTS_DIR / "Amiri-Regular.ttf"),
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/fonts-arabeyes/ae_AlMohanad.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ]
     for p in candidates:
         if Path(p).exists():
             return p
+    for root in (Path("/usr/share/fonts"), FONTS_DIR):
+        if root.exists():
+            for p in root.rglob("*.ttf"):
+                low = p.name.lower()
+                if any(k in low for k in ("arabic", "naskh", "amiri", "cairo", "tajawal")):
+                    return str(p)
     return None
 
 
-def reshape_ar(text: str) -> str:
+def reshape_ar_line(line: str) -> str:
+    clean = re.sub(r"\s+", " ", (line or "").strip())
+    if not clean:
+        return ""
     try:
         import arabic_reshaper
         from bidi.algorithm import get_display
-        reshaped = arabic_reshaper.reshape(text)
-        return get_display(reshaped)
+
+        try:
+            reshaper = arabic_reshaper.ArabicReshaper(configuration={"language": "ar"})
+            reshaped = reshaper.reshape(clean)
+        except Exception:
+            reshaped = arabic_reshaper.reshape(clean)
+        return get_display(reshaped, base_dir="R")
     except Exception:
-        return text
+        try:
+            from bidi.algorithm import get_display
+            return get_display(clean, base_dir="R")
+        except Exception:
+            return clean
+
+
+def wrap_arabic_lines(text: str, max_chars: int = 46) -> List[str]:
+    words = text.split()
+    if not words:
+        return []
+    lines: List[str] = []
+    cur = words[0]
+    for w in words[1:]:
+        if len(cur) + 1 + len(w) <= max_chars:
+            cur = f"{cur} {w}"
+        else:
+            lines.append(cur)
+            cur = w
+    lines.append(cur)
+    return lines[:2]
 
 
 def render_subtitle_png(speaker: str, text: str, width: int, out_png: Path) -> None:
-    img = Image.new("RGBA", (width, 150), (0, 0, 0, 0))
+    canvas_h = 190
+    img = Image.new("RGBA", (width, canvas_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     font_path = find_arabic_font()
-    font = ImageFont.truetype(font_path, 34) if font_path else ImageFont.load_default()
+    font_size = max(26, min(36, width // 36))
+    font = ImageFont.truetype(font_path, font_size) if font_path else ImageFont.load_default()
 
-    label = reshape_ar(f"{speaker}: {text}")
-    bbox = draw.textbbox((0, 0), label, font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    pad_x, pad_y = 28, 14
-    box_w = min(width - 40, tw + pad_x * 2)
-    box_h = th + pad_y * 2
+    raw_lines = wrap_arabic_lines(f"{speaker}: {text}", max_chars=48)
+    rendered_lines = [reshape_ar_line(ln) for ln in raw_lines]
+
+    metrics = []
+    for ln in rendered_lines:
+        bbox = draw.textbbox((0, 0), ln, font=font)
+        tw = max(1, bbox[2] - bbox[0])
+        th = max(1, bbox[3] - bbox[1])
+        metrics.append((ln, tw, th))
+
+    if not metrics:
+        img.save(out_png)
+        return
+
+    pad_x, pad_y, gap = 26, 12, 8
+    max_tw = max(m[1] for m in metrics)
+    total_th = sum(m[2] for m in metrics) + gap * (len(metrics) - 1)
+    box_w = min(width - 40, max_tw + pad_x * 2)
+    box_h = min(canvas_h - 24, total_th + pad_y * 2)
     x0 = (width - box_w) // 2
-    y0 = 150 - box_h - 16
+    y0 = canvas_h - box_h - 14
 
-    draw.rounded_rectangle([x0, y0, x0 + box_w, y0 + box_h], radius=14, fill=(6, 12, 22, 210))
-    tx = x0 + (box_w - tw) // 2
-    ty = y0 + (box_h - th) // 2
-    draw.text((tx, ty), label, font=font, fill=(248, 250, 252, 255))
+    draw.rounded_rectangle([x0, y0, x0 + box_w, y0 + box_h], radius=14, fill=(6, 12, 22, 215))
+
+    cur_y = y0 + pad_y
+    for ln, tw, th in metrics:
+        tx = x0 + (box_w - tw) // 2
+        draw.text((tx, cur_y), ln, font=font, fill=(248, 250, 252, 255))
+        cur_y += th + gap
+
     img.save(out_png)
 
 
